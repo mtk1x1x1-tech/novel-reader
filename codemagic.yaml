@@ -29,18 +29,7 @@ workflows:
         - ~/.pub-cache
     scripts:
       - name: 檢查文字檔編碼（非 UTF-8 會讓 flutter 直接崩潰）
-        script: |
-          bad=$(find . -path ./.git -prune -o -type f \
-            \( -name '*.dart' -o -name '*.yaml' -o -name '*.yml' -o -name '*.md' \
-               -o -name '.gitignore' -o -name '*.gradle' -o -name '*.kts' \
-               -o -name '*.plist' -o -name 'Podfile' -o -name '*.json' \) -print \
-            | xargs -I{} sh -c 'iconv -f utf-8 -t utf-8 "{}" >/dev/null 2>&1 || echo "{}"')
-          if [ -n "$bad" ]; then
-            echo "以下檔案不是合法 UTF-8（會造成建置崩潰）："
-            echo "$bad"
-            exit 1
-          fi
-          echo "編碼檢查通過"
+        script: dart tool/check_encoding.dart .
       - name: 取得套件
         script: flutter pub get
       - name: 分析與測試
@@ -90,18 +79,7 @@ workflows:
         - ~/.pub-cache
     scripts:
       - name: 檢查文字檔編碼（非 UTF-8 會讓 flutter 直接崩潰）
-        script: |
-          bad=$(find . -path ./.git -prune -o -type f \
-            \( -name '*.dart' -o -name '*.yaml' -o -name '*.yml' -o -name '*.md' \
-               -o -name '.gitignore' -o -name '*.gradle' -o -name '*.kts' \
-               -o -name '*.plist' -o -name 'Podfile' -o -name '*.json' \) -print \
-            | xargs -I{} sh -c 'iconv -f utf-8 -t utf-8 "{}" >/dev/null 2>&1 || echo "{}"')
-          if [ -n "$bad" ]; then
-            echo "以下檔案不是合法 UTF-8（會造成建置崩潰）："
-            echo "$bad"
-            exit 1
-          fi
-          echo "編碼檢查通過"
+        script: dart tool/check_encoding.dart .
       - name: 環境資訊（方便診斷失敗原因）
         script: |
           flutter --version
