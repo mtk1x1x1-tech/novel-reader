@@ -76,6 +76,14 @@ workflows:
       cache_paths:
         - ~/.pub-cache
     scripts:
+      - name: 環境資訊（方便診斷失敗原因）
+        script: |
+          flutter --version
+          xcodebuild -version
+          pod --version
+          echo "--- 專案部署目標 ---"
+          grep -m1 IPHONEOS_DEPLOYMENT_TARGET ios/Runner.xcodeproj/project.pbxproj || true
+          grep -m1 "platform :ios" ios/Podfile || true
       - name: 取得套件
         script: flutter pub get
       - name: 分析與測試
