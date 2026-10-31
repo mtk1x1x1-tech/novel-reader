@@ -1,17 +1,17 @@
-# 用 GitHub 編譯（Android + iOS）
+﻿# 用 GitHub 編譯（Android + iOS）
 
 > **如果 GitHub 帳號被停用（push 時出現
 > `remote: Your account is suspended` 或 `403`）**
 >
 > 這是帳號層級的問題，跟程式與 repo 無關。處理方式：
 > 1. 先申訴：<https://support.github.com> → 選「Appeal a suspension」，
->    附上帳號 `mtk2x2` 與 repo 網址；同時檢查註冊信箱有沒有 GitHub 的通知信（通常會寫原因）
+>    附上帳號與 repo 網址；同時檢查註冊信箱有沒有 GitHub 的通知信（通常會寫原因）
 > 2. 常見原因：帳號被系統判定異常活動、需要身分驗證、付款問題、或是新帳號大量推送
 > 3. **不要急著另開新帳號**（可能被視為規避而一起停用）；先申訴
 >
 > 在等待期間，iOS／Android 都可以改用 **Codemagic**（見下方第 7 節），
 > 或用「單檔備份」把整個 repo 帶去 GitLab／Bitbucket：
-> `git bundle create D:\LAB\novel-reader-backup.bundle --all`（已產生一份）
+> `git bundle create <備份檔路徑>\novel-reader-backup.bundle --all`（已產生一份）
 
 這份文件說明如何用 **GitHub Actions 的 macOS runner 編譯 iOS**（不需要自己有 Mac），
 以及 Android APK 的自動建置。所有設定都放在 `.github/workflows/`。
@@ -38,7 +38,7 @@
 ### 2-1. 建立 repo 並推上去（**一定要 private**）
 
 ```bash
-cd D:\LAB\novel_reader
+cd <專案資料夾>
 git init                     # 若還沒初始化
 git add -A
 git commit -m "init: 追小說 App"
@@ -139,7 +139,7 @@ git push -u origin main
 
 ```bash
 # 從備份檔在新位置還原（例如 GitLab）
-git clone D:\LAB\novel-reader-backup.bundle novel-reader
+git clone <備份檔路徑>\novel-reader-backup.bundle novel-reader
 cd novel-reader
 git remote set-url origin https://gitlab.com/<帳號>/novel-reader.git
 git push -u origin main
