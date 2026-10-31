@@ -1,4 +1,4 @@
-﻿# 用 GitHub 編譯（Android + iOS）
+# 用 GitHub 編譯（Android + iOS）
 
 > **如果 GitHub 帳號被停用（push 時出現
 > `remote: Your account is suspended` 或 `403`）**

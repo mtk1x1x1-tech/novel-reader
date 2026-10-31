@@ -47,8 +47,7 @@ app.*.map.json
 # Widget Preview related
 .widget_preview/
 
-# ==== 這個專案額外排除（重要：不要把簽章機密放進 repo）====
-# Android 簽章（金鑰與密碼已在專案外，這裡再擋一次避免誤加）
+# Extra excludes for this project (IMPORTANT: never commit signing material)
 android/key.properties
 **/*.jks
 **/*.keystore
@@ -56,27 +55,21 @@ android/local.properties
 /android/.gradle/
 /android/build/
 ios/build/
-/android/app/.cwd
-/android/app/release/
-/android/app/debug/
-/android/app/profile/
+ios/Pods/
+ios/.symlinks/
+ios/Podfile.lock
 
-# 打包產物
+# Build outputs
 *.apk
 *.aab
 *.ipa
 *.app
 
-# iOS 相關（Pods 由 CI 產生）
-ios/Pods/
-ios/.symlinks/
-ios/Podfile.lock
-
-# 本機暫存 / 工具輸出
+# Local scratch / tool output
 _tmp/
 scratch/
 *.orig
 *.rej
 
-# git bundle �ƥ���
+# git bundle backups
 *.bundle
