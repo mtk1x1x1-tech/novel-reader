@@ -1,0 +1,121 @@
+# Codemagic CI/CD 設定（GitHub 之外的替代方案）
+#
+# 為什麼需要這個：GitHub Actions 需要 GitHub 帳號；若 GitHub 帳號有問題，
+# 可以用 Codemagic（免費方案含 macOS 機器，每個月 500 分鐘）直接連
+# GitLab / Bitbucket / GitHub / 或直接上傳原始碼壓縮檔來編譯 iOS。
+#
+# 使用方式：
+#   1. 到 https://codemagic.io 註冊（可用 Google/GitLab/Bitbucket 登入）
+#   2. Add application → 選你的 repo（或上傳專案 zip）
+#   3. 選 "codemagic.yaml" 設定檔模式，它會自動讀到這個檔案
+#   4. 想上 TestFlight 的話，先在 Codemagic 後台設定 App Store Connect 整合
+#      （Team ID / API Key），並把下方 ios-testflight 的 bundle_identifier 改成你的
+
+workflows:
+  # ============ Android：建置 APK ============
+  android-apk:
+    name: Android APK
+    max_build_duration: 60
+    instance_type: linux_x2
+    environment:
+      flutter: 3.47.7
+      java: 17
+      # 若在 Codemagic 後台上傳了 Android keystore（code signing identity），
+      # 這裡可解除註解（名稱要與後台一致）
+      # android_signing:
+      #   - novel_reader_keystore
+    cache:
+      cache_paths:
+        - ~/.pub-cache
+    scripts:
+      - name: 取得套件
+        script: flutter pub get
+      - name: 分析與測試
+        script: |
+          flutter analyze
+          flutter test
+      - name: 準備簽章設定
+        script: |
+          set -e
+          mkdir -p android/app
+          if [ -n "${CM_KEYSTORE_PATH:-}" ]; then
+            echo "使用 Codemagic 後台設定的 keystore"
+            printf 'storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=%s\n' \
+              "${CM_KEYSTORE_PASSWORD}" "${CM_KEY_PASSWORD}" "${CM_KEY_ALIAS}" \
+              "$(realpath --relative-to=android/app "${CM_KEYSTORE_PATH}")" \
+              > android/key.properties
+          elif [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            echo "使用環境變數 ANDROID_KEYSTORE_BASE64"
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app/ci-release.jks
+            printf 'storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=ci-release.jks\n' \
+              "$ANDROID_KEYSTORE_PASSWORD" "$ANDROID_KEY_PASSWORD" "$ANDROID_KEY_ALIAS" \
+              > android/key.properties
+          else
+            echo "沒有金鑰設定 → 產生臨時金鑰（僅供測試安裝）"
+            keytool -genkeypair -keystore android/app/ci-release.jks \
+              -storepass ci-throwaway -keypass ci-throwaway \
+              -alias ci -keyalg RSA -keysize 2048 -validity 3650 \
+              -dname "CN=CI Throwaway,O=NovelLab,C=TW" >/dev/null 2>&1
+            printf 'storePassword=ci-throwaway\nkeyPassword=ci-throwaway\nkeyAlias=ci\nstoreFile=ci-release.jks\n' \
+              > android/key.properties
+          fi
+      - name: 建置 APK
+        script: flutter build apk --release
+    artifacts:
+      - build/app/outputs/flutter-apk/app-release.apk
+
+  # ============ iOS：未簽章 .app（可用 Sideloadly 安裝）============
+  ios-unsigned:
+    name: iOS 未簽章 App
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    environment:
+      flutter: 3.47.7
+      xcode: latest
+    cache:
+      cache_paths:
+        - ~/.pub-cache
+    scripts:
+      - name: 取得套件
+        script: flutter pub get
+      - name: 分析與測試
+        script: |
+          flutter analyze
+          flutter test
+      - name: 建置 iOS（未簽章）
+        script: flutter build ios --release --no-codesign
+      - name: 打包 .app
+        script: |
+          cd build/ios/iphoneos
+          zip -qry Runner-unsigned.zip Runner.app
+          ls -lh Runner-unsigned.zip
+    artifacts:
+      - build/ios/iphoneos/Runner-unsigned.zip
+
+  # ============ iOS：TestFlight（需付費開發者帳號）============
+  ios-testflight:
+    name: iOS TestFlight
+    max_build_duration: 90
+    instance_type: mac_mini_m2
+    integrations:
+      # 需在 Codemagic 後台先建立這個名稱的 App Store Connect 整合
+      app_store_connect: novel_reader_asc
+    environment:
+      flutter: 3.47.7
+      xcode: latest
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.novellab.novel_reader
+    scripts:
+      - name: 取得套件
+        script: flutter pub get
+      - name: 設定簽章描述檔
+        script: xcode-project use-profiles
+      - name: 建置 IPA
+        script: flutter build ipa --release --export-options-plist=/Users/builder/export_options.plist
+    artifacts:
+      - build/ios/ipa/*.ipa
+    publishing:
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: true
