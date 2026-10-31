@@ -93,29 +93,35 @@ workflows:
       - build/ios/iphoneos/Runner-unsigned.zip
 
   # ============ iOS：TestFlight（需付費開發者帳號）============
-  ios-testflight:
-    name: iOS TestFlight
-    max_build_duration: 90
-    instance_type: mac_mini_m2
-    integrations:
-      # 需在 Codemagic 後台先建立這個名稱的 App Store Connect 整合
-      app_store_connect: novel_reader_asc
-    environment:
-      flutter: 3.47.7
-      xcode: latest
-      ios_signing:
-        distribution_type: app_store
-        bundle_identifier: com.novellab.novel_reader
-    scripts:
-      - name: 取得套件
-        script: flutter pub get
-      - name: 設定簽章描述檔
-        script: xcode-project use-profiles
-      - name: 建置 IPA
-        script: flutter build ipa --release --export-options-plist=/Users/builder/export_options.plist
-    artifacts:
-      - build/ios/ipa/*.ipa
-    publishing:
-      app_store_connect:
-        auth: integration
-        submit_to_testflight: true
+  # 【先註解掉】因為它引用 Codemagic 後台的 App Store Connect 整合，
+  # 在還沒建立該整合前啟動建置會出現設定錯誤。
+  # 等你辦好付費開發者帳號並在 Codemagic 建立整合後：
+  #   1) 把下面整段取消註解
+  #   2) 把 app_store_connect: novel_reader_asc 的名稱改成你在後台建立的名稱
+  #   3) 把 bundle_identifier 改成你的 Bundle ID
+  #
+  # ios-testflight:
+  #   name: iOS TestFlight
+  #   max_build_duration: 90
+  #   instance_type: mac_mini_m2
+  #   integrations:
+  #     app_store_connect: novel_reader_asc
+  #   environment:
+  #     flutter: 3.47.7
+  #     xcode: latest
+  #     ios_signing:
+  #       distribution_type: app_store
+  #       bundle_identifier: com.novellab.novel_reader
+  #   scripts:
+  #     - name: 取得套件
+  #       script: flutter pub get
+  #     - name: 設定簽章描述檔
+  #       script: xcode-project use-profiles
+  #     - name: 建置 IPA
+  #       script: flutter build ipa --release --export-options-plist=/Users/builder/export_options.plist
+  #   artifacts:
+  #     - build/ios/ipa/*.ipa
+  #   publishing:
+  #     app_store_connect:
+  #       auth: integration
+  #       submit_to_testflight: true
