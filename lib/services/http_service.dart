@@ -1,0 +1,394 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:http/http.dart' as http;
+
+import 'token_store.dart';
+
+/// Cloudflare 驗證頁例外（需要 WebView 人機驗證後取得 cookie）
+class CfChallengeException implements Exception {
+  final String url;
+  CfChallengeException(this.url);
+  @override
+  String toString() => '需要 Cloudflare 驗證：$url';
+}
+
+/// 一般網路例外（附原因，方便 UI 顯示）
+class FetchException implements Exception {
+  final String message;
+  FetchException(this.message);
+  @override
+  String toString() => message;
+}
+
+/// 帶 cookie 與瀏覽器 UA 的 HTTP 客戶端。
+/// 書源都是 UTF-8 為主，直接以 UTF-8 解碼（容錯模式）。
+///
+/// 憑證（cookie / 主機 UA）改用 [TokenStore] 加密保存，不再以明文放在偏好設定。
+class HttpService {
+  /// cookie 庫：host 後綴 -> (name -> value)：只存在記憶體，加密持久化
+  final Map<String, Map<String, String>> _cookies = {};
+
+  /// 主機專屬 UA 覆寫（cf_clearance 綁定 UA 字串）
+  final Map<String, String> _hostUa = {};
+
+  static const _kCookies = 'http_cookies';
+  static const _kHostUa = 'http_host_ua';
+  static const _kCfOk = 'http_cf_ok';
+
+  /// 已經在 WebView 通過驗證的主機（有些站的放行 token 不是 cf_clearance）
+  final Set<String> _cfOk = {};
+
+  /// 單次回應大小上限（避免被超大回應拖垮記憶體）
+  static const int maxBodyBytes = 5 * 1024 * 1024;
+
+  /// 啟動時載入上次保存的憑證（加密儲存；Cloudflare cookie 長效，
+  /// 不保存的話每次重開 App 都要重新驗證）
+  Future<void> loadPersisted() async {
+    await TokenStore.migrateLegacy();
+    try {
+      final cookiesJson = await TokenStore.read(_kCookies);
+      if (cookiesJson != null) {
+        final map = jsonDecode(cookiesJson) as Map<String, dynamic>;
+        _cookies.clear();
+        map.forEach((host, values) {
+          _cookies[host] = Map<String, String>.from(values as Map);
+        });
+      }
+      final uaJson = await TokenStore.read(_kHostUa);
+      if (uaJson != null) {
+        _hostUa.clear();
+        _hostUa.addAll(Map<String, String>.from(jsonDecode(uaJson) as Map));
+      }
+      final okRaw = await TokenStore.read(_kCfOk);
+      if (okRaw != null && okRaw.isNotEmpty) {
+        _cfOk
+          ..clear()
+          ..addAll(okRaw.split('\u0001').where((s) => s.isNotEmpty));
+      }
+    } catch (_) {
+      // 保存資料損毀就重新開始
+    }
+  }
+
+  Future<void> _persist() async {
+    await TokenStore.write(_kCookies, jsonEncode(_cookies));
+    await TokenStore.write(_kHostUa, jsonEncode(_hostUa));
+    await TokenStore.write(_kCfOk, _cfOk.join('\u0001'));
+  }
+
+  static const String desktopUa =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+  static const String mobileUa =
+      'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36';
+
+  final http.Client _client = http.Client();
+
+  /// 遇到 Cloudflare 時改走「隱藏 WebView」（真瀏覽器指紋）抓頁面。
+  /// 由 main.dart 接上 WebFetcher；純 Dart HTTP 客戶端的 TLS 指紋
+  /// 跟瀏覽器不同，CF 會一直要求驗證，這條路才能真的拿到內容。
+  Future<String> Function(String url)? webGet;
+  Future<String> Function(String url, Map<String, String> form)? webPost;
+  Future<String?> Function(String url)? webBytes;
+
+  /// 由 CfSolver 呼叫：把 WebView 取得的 cookie 存進來
+  void setCookies(String url, Map<String, String> cookies) {
+    final host = Uri.parse(url).host;
+    _cookies.putIfAbsent(host, () => {});
+    _cookies[host]!.addAll(cookies);
+    _persist();
+  }
+
+  /// 由 CfSolver 呼叫：標記該主機已通過驗證
+  void markCfVerified(String url) {
+    _cfOk.add(Uri.parse(url).host);
+    _persist();
+  }
+
+  /// 由 CfSolver 呼叫：記住該主機通過 CF 驗證時的 UA
+  void setHostUserAgent(String url, String ua) {
+    _hostUa[Uri.parse(url).host] = ua;
+    _persist();
+  }
+
+  /// 清掉某主機的 cookie / UA / 已驗證狀態（重新做 Cloudflare 驗證前、
+  /// 或使用者刪除書源/要求清除通行資格時使用）
+  void clearCookies(String url) => clearHostCredentials(Uri.parse(url).host);
+
+  void clearHostCredentials(String host) {
+    _cookies.remove(host);
+    _hostUa.remove(host);
+    _cfOk.remove(host);
+    _persist();
+  }
+
+  /// 清除所有網站的通行資格
+  Future<void> clearAllCredentials() async {
+    _cookies.clear();
+    _hostUa.clear();
+    _cfOk.clear();
+    await TokenStore.delete(_kCookies);
+    await TokenStore.delete(_kHostUa);
+    await TokenStore.delete(_kCfOk);
+  }
+
+  /// 這個主機是否還留著憑證（用來提示使用者）
+  bool hasCredentialsFor(String host) =>
+      _cookies.containsKey(host) ||
+      _hostUa.containsKey(host) ||
+      _cfOk.contains(host);
+
+  String? _cookieHeaderFor(Uri uri) {
+    final jar = <String, String>{};
+    _cookies.forEach((host, values) {
+      if (uri.host == host || uri.host.endsWith('.$host')) {
+        jar.addAll(values);
+      }
+    });
+    if (jar.isEmpty) return null;
+    return jar.entries.map((e) => '${e.key}=${e.value}').join('; ');
+  }
+
+  void _storeSetCookies(http.BaseResponse res, Uri uri) {
+    final raw = res.headers['set-cookie'];
+    if (raw == null || raw.isEmpty) return;
+    final jar = _cookies.putIfAbsent(uri.host, () => {});
+    // 陽春解析：抓出 name=value 片段（cf 類 cookie 不含逗號，夠用）
+    for (final m in RegExp(r'([^=,;\s]+)=([^;]*)').allMatches(raw)) {
+      final name = m.group(1)!;
+      final value = m.group(2)!.trim();
+      if (name.toLowerCase() == 'path' ||
+          name.toLowerCase() == 'domain' ||
+          name.toLowerCase() == 'expires' ||
+          name.toLowerCase() == 'samesite' ||
+          name.toLowerCase() == 'max-age' ||
+          name.toLowerCase() == 'secure' ||
+          name.toLowerCase() == 'httponly') {
+        continue;
+      }
+      jar[name] = value;
+    }
+  }
+
+  Map<String, String> _baseHeaders(Uri uri,
+      {String? userAgent, String? referer, String dest = 'document'}) {
+    // 主機 UA 覆寫優先（CF 驗證後綁定 WebView UA）
+    final ua = _hostUa[uri.host] ?? userAgent ?? desktopUa;
+    final mobile = ua.contains('Android') ||
+        ua.contains('Mobile') ||
+        ua.contains('iPhone');
+    return {
+      'User-Agent': ua,
+      'Accept':
+          'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+      'Accept-Language': 'zh-TW,zh;q=0.9,en;q=0.6',
+      // 以下標頭讓請求更像真正的 Chrome（Cloudflare 會參考這些做判斷，
+      // 只帶 UA 很容易被判定為非瀏覽器而一直跳驗證）
+      'sec-ch-ua':
+          '"Chromium";v="126", "Google Chrome";v="126", "Not-A.Brand";v="99"',
+      'sec-ch-ua-mobile': mobile ? '?1' : '?0',
+      'sec-ch-ua-platform': mobile ? '"Android"' : '"Windows"',
+      'Upgrade-Insecure-Requests': '1',
+      'Sec-Fetch-Dest': dest,
+      'Sec-Fetch-Mode': dest == 'image' ? 'no-cors' : 'navigate',
+      'Sec-Fetch-Site': referer == null ? 'none' : 'same-origin',
+      'Sec-Fetch-User': '?1',
+      'Cache-Control': 'max-age=0',
+      'Referer': ?referer,
+      'Cookie': ?_cookieHeaderFor(uri),
+    };
+  }
+
+  /// 有上限地讀取回應內容（避免超大回應吃光記憶體）
+  Future<Uint8List> _readCapped(http.StreamedResponse res, int max) async {
+    final declared = res.contentLength;
+    if (declared != null && declared > max) {
+      throw FetchException('回應過大（${(declared / 1024).round()} KB），已中止');
+    }
+    final builder = BytesBuilder(copy: false);
+    await for (final chunk in res.stream) {
+      builder.add(chunk);
+      if (builder.length > max) {
+        throw FetchException('回應過大（超過 ${max ~/ (1024 * 1024)} MB），已中止');
+      }
+    }
+    return builder.takeBytes();
+  }
+
+  /// GET 回傳解碼後的 HTML；遇到 Cloudflare challenge 時先改走隱藏 WebView，
+  /// 連瀏覽器都被擋才拋出 [CfChallengeException]
+  Future<String> get(String url,
+      {String? userAgent, String? referer, bool detectCf = true}) async {
+    final uri = Uri.parse(url);
+    http.Response res;
+    try {
+      final req = http.Request('GET', uri)
+        ..headers.addAll(_baseHeaders(uri, userAgent: userAgent, referer: referer));
+      final streamed = await _client.send(req);
+      final bytes = await _readCapped(streamed, maxBodyBytes);
+      res = http.Response.bytes(bytes, streamed.statusCode,
+          headers: streamed.headers, request: streamed.request);
+      _storeSetCookies(res, uri);
+    } on FetchException {
+      rethrow;
+    } catch (e) {
+      throw FetchException('連線失敗：$e');
+    }
+    final body = utf8.decode(res.bodyBytes, allowMalformed: true);
+    if (detectCf && _isCfChallenge(res.statusCode, body)) {
+      final viaWeb = await _webGet(url);
+      if (viaWeb != null) return viaWeb;
+      throw CfChallengeException(url);
+    }
+    if (res.statusCode != 200) {
+      throw FetchException('HTTP ${res.statusCode}');
+    }
+    return body;
+  }
+
+  /// 是否已取得 CF 放行（沒有就別讓瀏覽器白跑一趟，直接開驗證頁）
+  bool _hasClearance(String url) {
+    final host = Uri.parse(url).host;
+    if (_cfOk.contains(host)) return true;
+    var found = false;
+    _cookies.forEach((h, v) {
+      if ((host == h || host.endsWith('.$h')) && v.containsKey('cf_clearance')) {
+        found = true;
+      }
+    });
+    return found;
+  }
+
+  /// 改用隱藏 WebView 抓同一頁；連 WebView 都被擋時回傳 null
+  Future<String?> _webGet(String url) async {
+    final fb = webGet;
+    if (fb == null || !_hasClearance(url)) return null;
+    try {
+      final html = await fb(url);
+      if (looksLikeBlockPage(html) || _isCfChallenge(200, html)) return null;
+      return html;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 下載二進位（封面圖）。CF 主機改用瀏覽器抓。
+  Future<Uint8List> getBytes(String url, {String? userAgent}) async {
+    try {
+      final uri = Uri.parse(url);
+      final req = http.Request('GET', uri)
+        ..headers.addAll(_baseHeaders(uri, userAgent: userAgent, dest: 'image'));
+      final streamed = await _client.send(req);
+      final bytes = await _readCapped(streamed, maxBodyBytes);
+      final res = http.Response.bytes(bytes, streamed.statusCode,
+          headers: streamed.headers, request: streamed.request);
+      _storeSetCookies(res, uri);
+      if (res.statusCode == 200 && bytes.isNotEmpty) return bytes;
+    } on FetchException {
+      rethrow;
+    } catch (_) {
+      // 掉到下面的瀏覽器備援
+    }
+    final fb = webBytes;
+    if (fb != null && _hasClearance(url)) {
+      try {
+        final b64 = await fb(url);
+        if (b64 != null && b64.isNotEmpty) {
+          final bytes = base64Decode(b64);
+          if (bytes.length <= maxBodyBytes) return bytes;
+        }
+      } catch (_) {}
+    }
+    throw FetchException('封面下載失敗');
+  }
+
+  /// POST 表單（搜尋用）
+  Future<String> postForm(
+    String url,
+    Map<String, String> form, {
+    String? userAgent,
+    String? referer,
+    bool detectCf = true,
+  }) async {
+    final uri = Uri.parse(url);
+    http.Response res;
+    try {
+      final req = http.Request('POST', uri)
+        ..headers.addAll(_baseHeaders(uri, userAgent: userAgent, referer: referer))
+        ..headers['Content-Type'] = 'application/x-www-form-urlencoded';
+      req.bodyFields = form;
+      final streamed = await _client.send(req);
+      final bytes = await _readCapped(streamed, maxBodyBytes);
+      res = http.Response.bytes(bytes, streamed.statusCode,
+          headers: streamed.headers, request: streamed.request);
+      _storeSetCookies(res, uri);
+    } on FetchException {
+      rethrow;
+    } catch (e) {
+      throw FetchException('連線失敗：$e');
+    }
+    final body = utf8.decode(res.bodyBytes, allowMalformed: true);
+    if (detectCf && _isCfChallenge(res.statusCode, body)) {
+      final fb = webPost;
+      if (fb != null && _hasClearance(url)) {
+        try {
+          final html = await fb(url, form);
+          if (html.trim().isNotEmpty &&
+              !looksLikeBlockPage(html) &&
+              !_isCfChallenge(200, html)) {
+            return html;
+          }
+        } catch (_) {
+          // 瀏覽器也拿不到 → 交給下面的驗證流程
+        }
+      }
+      throw CfChallengeException(url);
+    }
+    if (res.statusCode != 200) {
+      throw FetchException('HTTP ${res.statusCode}');
+    }
+    return body;
+  }
+
+  /// 頁面內容是否為「Cloudflare 驗證中」畫面。
+  /// 只認驗證頁獨有的標記，避免把已通過頁面裡的 CF 腳本誤判。
+  static bool looksLikeCfChallengePage(String body) {
+    return body.contains('_cf_chl_opt') ||
+        body.contains('id="challenge-stage"') ||
+        body.contains('id="challenge-running"') ||
+        body.contains('id="cf-challenge-running"') ||
+        body.contains('id="challenge-form"') ||
+        body.contains('cf-browser-verification') ||
+        body.contains('<title>Just a moment');
+  }
+
+  /// Cloudflare 封鎖頁（不是驗證頁；有沒有通過驗證都不會放行）
+  static bool looksLikeBlockPage(String body) {
+    final b = body.toLowerCase();
+    return b.contains('sorry, you have been blocked') ||
+        b.contains('error 1020') ||
+        b.contains('error 1015') ||
+        b.contains('cf-error-details') ||
+        b.contains('you are being rate limited') ||
+        (b.contains('access denied') && b.contains('cloudflare'));
+  }
+
+  /// 判斷是否為 Cloudflare 驗證頁
+  static bool _isCfChallenge(int status, String body) {
+    if (status == 403 || status == 503) {
+      if (body.contains('Just a moment') ||
+          body.contains('_cf_chl_opt') ||
+          body.contains('challenge-platform')) {
+        return true;
+      }
+    }
+    if (body.contains('Just a moment...') &&
+        body.contains('challenges.cloudflare.com')) {
+      return true;
+    }
+    return false;
+  }
+
+  void close() => _client.close();
+}

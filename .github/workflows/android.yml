@@ -1,0 +1,68 @@
+name: Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'lib/**'
+      - 'android/**'
+      - 'assets/**'
+      - 'pubspec.yaml'
+      - 'pubspec.lock'
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安裝 JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: 安裝 Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+
+      - run: flutter pub get
+
+      # 有設定 secrets 就用正式金鑰；沒設定就產生「臨時金鑰」讓建置能過
+      # （臨時金鑰簽出來的 APK 不能覆蓋安裝在已用正式金鑰安裝的手機上）
+      - name: 準備簽章設定
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -e
+          mkdir -p android/app
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "使用 GitHub Secrets 的正式簽章金鑰"
+            echo "$KEYSTORE_BASE64" | base64 -d > android/app/ci-release.jks
+            printf 'storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=ci-release.jks\n' \
+              "$STORE_PASSWORD" "$KEY_PASSWORD" "$KEY_ALIAS" > android/key.properties
+          else
+            echo "::warning::沒有 ANDROID_KEYSTORE_BASE64，改用臨時金鑰（僅供測試安裝，無法覆蓋正式安裝）"
+            keytool -genkeypair -keystore android/app/ci-release.jks \
+              -storepass ci-throwaway -keypass ci-throwaway \
+              -alias ci -keyalg RSA -keysize 2048 -validity 3650 \
+              -dname "CN=CI Throwaway,O=NovelLab,C=TW" >/dev/null 2>&1
+            printf 'storePassword=ci-throwaway\nkeyPassword=ci-throwaway\nkeyAlias=ci\nstoreFile=ci-release.jks\n' \
+              > android/key.properties
+          fi
+
+      - run: flutter build apk --release
+
+      - name: 上傳 APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: novel-reader-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error

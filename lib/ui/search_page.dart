@@ -1,0 +1,431 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import '../models/models.dart';
+import '../services/settings.dart';
+import '../sources/novel_source.dart';
+import '../sources/source_registry.dart';
+import 'book_detail_page.dart';
+import 'guards.dart';
+import 'widgets.dart';
+
+/// 探索：選書源、排行榜、搜尋、貼網址
+class SearchPage extends StatefulWidget {
+  /// 這個分頁目前是否顯示中（IndexedStack 會一次建立所有分頁，
+  /// 用這個旗標才知道使用者真的切過來了）
+  final bool active;
+  const SearchPage({super.key, this.active = false});
+
+  @override
+  State<SearchPage> createState() => _SearchPageState();
+}
+
+class _SearchPageState extends State<SearchPage> {
+  final _keywordCtrl = TextEditingController();
+  final _urlCtrl = TextEditingController();
+
+  late String _sourceId;
+  RankingBoard? _board; // 目前選的排行榜
+  int _boardPage = 1;
+  bool _boardHasMore = false;
+  List<SearchResultItem> _results = [];
+  bool _loading = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    final all = context.read<SourceRegistry>().all;
+    _sourceId = all.isEmpty ? '' : all.first.id;
+    if (widget.active) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _onActivated();
+      });
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant SearchPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // 切到「探索」分頁時才抓排行榜（開 App 當下不要先跑，會跳 Cloudflare 驗證）
+    if (widget.active && !oldWidget.active) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _onActivated();
+      });
+    }
+  }
+
+  /// 分頁被切過來時：沒資料就抓第一個榜，上次失敗就重試同一個榜
+  void _onActivated() {
+    if (_loading) return;
+    // 目前選的書源若已被隱藏（書源管理刪除）→ 換成第一個可用書源
+    final all = context.read<SourceRegistry>().all;
+    if (all.isEmpty) return;
+    if (!all.any((s) => s.id == _sourceId)) {
+      setState(() {
+        _sourceId = all.first.id;
+        _results = [];
+        _error = null;
+        _board = null;
+      });
+      _loadFirstBoard();
+      return;
+    }
+    final board = _board;
+    if (board != null && _error != null) {
+      _openBoard(board, page: _boardPage);
+      return;
+    }
+    if (board == null && _results.isEmpty) {
+      _loadFirstBoard();
+    }
+  }
+
+  @override
+  void dispose() {
+    _keywordCtrl.dispose();
+    _urlCtrl.dispose();
+    super.dispose();
+  }
+
+  NovelSource get _source => context.read<SourceRegistry>().byId(_sourceId);
+
+  void _loadFirstBoard() {
+    final boards = _source.boards;
+    if (boards.isNotEmpty) {
+      _openBoard(boards.first);
+    }
+  }
+
+  Future<void> _openBoard(RankingBoard board, {int page = 1}) async {
+    setState(() {
+      _board = board;
+      _boardPage = page;
+      _loading = true;
+      _error = null;
+      _results = [];
+    });
+    try {
+      final items = await guarded(context, () => _source.loadBoard(board, page: page));
+      if (!mounted) return;
+      setState(() {
+        _results = items;
+        // 有分頁的榜且這頁有內容 → 顯示「更多」
+        _boardHasMore = board.paged && items.isNotEmpty;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _error = errMsg(e));
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _doSearch() async {
+    final kw = _keywordCtrl.text.trim();
+    if (kw.isEmpty) return;
+    setState(() {
+      _board = null; // 清除排行榜選取
+      _loading = true;
+      _error = null;
+      _results = [];
+    });
+    try {
+      final results = await guarded(context, () => _source.search(kw));
+      if (!mounted) return;
+      setState(() => _results = results);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _error = errMsg(e));
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  void _openUrl() {
+    var input = _urlCtrl.text.trim();
+    if (input.isEmpty) return;
+    if (!input.startsWith('http')) input = 'https://$input';
+
+    final match = context.read<SourceRegistry>().matchUrl(input);
+    if (match == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+            content: Text('無法辨識這個網址。目前支援：twkan.com、xsw.tw、'
+                'zhswx.com、69shuba.com 的書籍頁或目錄頁')),
+      );
+      return;
+    }
+    Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => BookDetailPage(
+        sourceId: match.source.id,
+        bookKey: match.bookKey,
+        chapterKey: match.chapterKey,
+      ),
+    ));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final sources = context.read<SourceRegistry>().all;
+    final settings = context.watch<SettingsService>();
+    final boards = _source.boards;
+
+    if (sources.isEmpty) {
+      return const Center(
+        child: Padding(
+          padding: EdgeInsets.all(24),
+          child: Text(
+            '目前沒有可用的書源。\n\n請到「設定 → 進階 → 書源管理」開啟或新增書源。',
+            textAlign: TextAlign.center,
+          ),
+        ),
+      );
+    }
+
+    return ListView(
+      padding: const EdgeInsets.all(12),
+      children: [
+        SegmentedButton<String>(
+          segments: [
+            for (final s in sources)
+              ButtonSegment(
+                value: s.id,
+                label: Text(settings.sourceName(s.id) ??
+                    {
+                      'twkan': '台灣小說網',
+                      'xsw': 'xsw',
+                      'zhswx': '宙斯',
+                      'shuba': '69書吧',
+                    }[s.id] ??
+                    s.name),
+              ),
+          ],
+          selected: {_sourceId},
+          onSelectionChanged: (v) {
+            setState(() {
+              _sourceId = v.first;
+              _results = [];
+              _error = null;
+            });
+            _loadFirstBoard();
+          },
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _keywordCtrl,
+          textInputAction: TextInputAction.search,
+          onSubmitted: (_) => _doSearch(),
+          decoration: InputDecoration(
+            hintText: '輸入書名或作者搜尋',
+            prefixIcon: const Icon(Icons.search),
+            suffixIcon: IconButton(
+              icon: const Icon(Icons.arrow_forward),
+              onPressed: _doSearch,
+            ),
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+            isDense: true,
+          ),
+        ),
+        const SizedBox(height: 12),
+        // 排行榜
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(Icons.leaderboard,
+                        size: 18, color: Theme.of(context).colorScheme.primary),
+                    const SizedBox(width: 6),
+                    Text('排行榜',
+                        style: Theme.of(context).textTheme.titleSmall),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final b in boards)
+                      ChoiceChip(
+                        label: Text(b.name),
+                        selected: _board?.id == b.id && _boardPage == 1,
+                        onSelected: (_) => _openBoard(b),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(Icons.link, size: 18, color: Theme.of(context).colorScheme.primary),
+                    const SizedBox(width: 6),
+                    Text('直接貼小說網址', style: Theme.of(context).textTheme.titleSmall),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _urlCtrl,
+                        decoration: const InputDecoration(
+                          hintText: 'https://twkan.com/book/82888.html',
+                          isDense: true,
+                          border: OutlineInputBorder(),
+                        ),
+                        style: const TextStyle(fontSize: 13),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton(onPressed: _openUrl, child: const Text('開啟')),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        // 搜尋/排行榜結果標題列
+        if (_board != null)
+          Padding(
+            padding: const EdgeInsets.only(left: 4, bottom: 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '排行榜：${_board!.name}（第 $_boardPage 頁）',
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                ),
+                if (_boardHasMore)
+                  TextButton.icon(
+                    onPressed: _loading ? null : () => _openBoard(_board!, page: _boardPage + 1),
+                    icon: const Icon(Icons.expand_more, size: 18),
+                    label: const Text('更多'),
+                  ),
+                IconButton(
+                  tooltip: '回第一頁',
+                  icon: const Icon(Icons.first_page, size: 20),
+                  onPressed: _boardPage == 1 ? null : () => _openBoard(_board!),
+                ),
+              ],
+            ),
+          ),
+        if (_loading)
+          const Padding(
+            padding: EdgeInsets.all(32),
+            child: Center(child: CircularProgressIndicator()),
+          ),
+        if (_error != null)
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              children: [
+                Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+                const SizedBox(height: 8),
+                FilledButton.tonal(
+                  onPressed: _board != null ? () => _openBoard(_board!, page: _boardPage) : _doSearch,
+                  child: const Text('重試'),
+                ),
+              ],
+            ),
+          ),
+        for (final item in _results) _ResultTile(item: item),
+      ],
+    );
+  }
+}
+
+class _ResultTile extends StatelessWidget {
+  final SearchResultItem item;
+  const _ResultTile({required this.item});
+
+  @override
+  Widget build(BuildContext context) {
+    final registry = context.read<SourceRegistry>();
+    final source = registry.byId(item.sourceId);
+    return Card(
+      margin: const EdgeInsets.only(bottom: 8),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: () => Navigator.of(context).push(MaterialPageRoute(
+          builder: (_) => BookDetailPage(
+            sourceId: item.sourceId,
+            bookKey: item.bookKey,
+            bookHint: Book(
+              sourceId: item.sourceId,
+              bookKey: item.bookKey,
+              title: item.title,
+              author: item.author,
+              coverUrl: item.coverUrl,
+              status: item.status,
+              intro: item.intro,
+            ),
+          ),
+        )),
+        child: Padding(
+          padding: const EdgeInsets.all(10),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(
+                width: 56,
+                height: 78,
+                child: CoverImage(url: item.coverUrl, userAgent: source.userAgent),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      item.title,
+                      style: Theme.of(context).textTheme.titleSmall,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 4),
+                    if ((item.author ?? '').isNotEmpty)
+                      Text(item.author!,
+                          style: Theme.of(context).textTheme.bodySmall),
+                    if (item.latestChapter != null) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        '更新至：${item.latestChapter}',
+                        style: TextStyle(
+                            fontSize: 12, color: Theme.of(context).disabledColor),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ],
+                    if (item.status != null && item.status!.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        item.status!,
+                        style: TextStyle(
+                            fontSize: 12, color: Theme.of(context).disabledColor),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

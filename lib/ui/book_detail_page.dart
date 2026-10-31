@@ -1,0 +1,805 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import '../models/models.dart';
+import '../services/cf_solver.dart';
+import '../services/db.dart';
+import '../services/download_manager.dart';
+import '../services/http_service.dart';
+import '../services/library_service.dart';
+import '../services/settings.dart';
+import '../sources/novel_source.dart';
+import '../sources/source_registry.dart';
+import 'guards.dart';
+import 'reader_page.dart';
+import 'widgets.dart';
+
+/// 書籍詳情：書況、目錄、加入書架、開始閱讀、批次下載、檢查更新
+class BookDetailPage extends StatefulWidget {
+  final int? bookId; // 從書架進入
+  final String? sourceId; // 從搜尋/貼網址進入
+  final String? bookKey;
+  final String? chapterKey; // 貼網址帶章節時，開書直接跳該章
+  final Book? bookHint; // 搜尋結果已有的資料，先顯示
+
+  const BookDetailPage({
+    super.key,
+    this.bookId,
+    this.sourceId,
+    this.bookKey,
+    this.chapterKey,
+    this.bookHint,
+  });
+
+  @override
+  State<BookDetailPage> createState() => _BookDetailPageState();
+}
+
+class _BookDetailPageState extends State<BookDetailPage> {
+  Book? _book;
+  List<ChapterRef> _chapters = [];
+  bool _inShelf = false;
+  bool _loading = true;
+  bool _busy = false;
+  String? _error;
+  bool _reversed = false;
+  String? _orderKey; // "sourceId:bookKey"，用來記住這本書的目錄排序
+  int _downloaded = 0;
+
+
+  final ScrollController _listCtrl = ScrollController();
+  final GlobalKey _headerKey = GlobalKey();
+  final GlobalKey _lastReadKey = GlobalKey();
+
+  LibraryService get _library => context.read<LibraryService>();
+  SourceRegistry get _registry => context.read<SourceRegistry>();
+  AppDatabase get _db => context.read<AppDatabase>();
+  DownloadManager get _downloads => context.read<DownloadManager>();
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  /// 套用「這本書」上次選的目錄排序（每本書各自記住）
+  void _applySavedOrder() {
+    final b = _book;
+    if (b == null) return;
+    final key = '${b.sourceId}:${b.bookKey}';
+    _orderKey = key;
+    _reversed = context.read<SettingsService>().chapterReversedFor(key);
+  }
+
+  @override
+  void dispose() {
+    _listCtrl.dispose();
+    super.dispose();
+  }
+
+  NovelSource get _source => _registry.byId(_book!.sourceId);
+
+  Future<void> _load() async {
+    setState(() { _loading = true; _error = null; });
+    try {
+      if (widget.bookId != null) {
+        final b = await _library.findById(widget.bookId!);
+        if (b == null) throw FetchException('找不到這本書');
+        if (!mounted) return;
+        await _useShelfBook(b);
+      } else if (widget.sourceId != null && widget.bookKey != null) {
+        final b = await _library.find(widget.sourceId!, widget.bookKey!);
+        if (!mounted) return;
+        if (b != null) {
+          await _useShelfBook(b);
+        } else {
+          // 未收藏：線上載入詳情 + 目錄
+          var detail = await guarded(
+              context, () => _registry.byId(widget.sourceId!).bookDetail(widget.bookKey!));
+          final hint = widget.bookHint;
+          if (hint != null) {
+            detail.coverUrl ??= hint.coverUrl;
+            detail.intro ??= hint.intro;
+          }
+          if (!mounted) return;
+          final toc = await guarded(
+              context, () => _registry.byId(widget.sourceId!).loadToc(widget.bookKey!));
+          _book = detail;
+          _chapters = toc;
+          _inShelf = false;
+          _applySavedOrder();
+        }
+      } else {
+        throw FetchException('缺少參數');
+      }
+      _downloaded = _book?.id == null ? 0 : await _db.downloadedCount(_book!.id!);
+    } catch (e) {
+      _error = errMsg(e);
+    }
+    if (mounted) setState(() => _loading = false);
+  }
+
+  Future<void> _useShelfBook(Book b) async {
+    _book = b;
+    _inShelf = true;
+    context.read<LibraryService>().clearUpdateBadge(b.id!);
+    var chapters = await _library.chaptersOf(b);
+    if (chapters.isEmpty) {
+      // 書在架上但目錄空（異常狀態）→ 線上補抓
+      if (!mounted) return;
+      final toc = await guarded(context, () => _registry.byId(b.sourceId).loadToc(b.bookKey));
+      await _library.mergeNewChapters(b, toc);
+      chapters = await _library.chaptersOf(b);
+      _book = await _library.findById(b.id!);
+    }
+    _chapters = chapters;
+    _applySavedOrder();
+  }
+
+  /// 加入書架（含目錄），回傳入庫後的書
+  Future<Book> _addToShelf() async {
+    final b = _book!;
+    final saved = await _library.saveBookWithToc(b, _chapters);
+    setState(() {
+      _book = saved;
+      _inShelf = true;
+    });
+    return saved;
+  }
+
+  Future<void> _startReading() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      Book b = _book!;
+      if (!_inShelf) b = await _addToShelf();
+      var idx = 0;
+      final ck = widget.chapterKey;
+      if (ck != null) {
+        final i = _chapters.indexWhere((c) => c.key == ck);
+        if (i >= 0) idx = i;
+      } else if (b.lastChapterIndex >= 0 && b.lastChapterIndex < _chapters.length) {
+        idx = b.lastChapterIndex;
+      }
+      if (!mounted) return;
+      Navigator.of(context).push(MaterialPageRoute(
+        builder: (_) => ReaderPage(book: b, chapters: _chapters, initialIndex: idx),
+      ));
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(errMsg(e))));
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _batchDownload() async {
+    if (_busy) return;
+    final undownloaded = _chapters.where((c) => !c.downloaded).toList();
+    if (_chapters.isEmpty) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('目錄還沒載入')));
+      return;
+    }
+    if (undownloaded.isEmpty) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('全部章節都已下載')));
+      return;
+    }
+
+    final mode = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (c) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 0, 16, 6),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text('批次下載',
+                    style:
+                        TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+              ),
+            ),
+            ListTile(
+              leading: const Icon(Icons.download_for_offline_outlined),
+              title: const Text('全部下載'),
+              subtitle: Text('${undownloaded.length} 章未下載（已下載會跳過）'),
+              onTap: () => Navigator.pop(c, 'all'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.checklist),
+              title: const Text('勾選章節下載'),
+              subtitle: const Text('自己挑要下載哪幾章'),
+              onTap: () => Navigator.pop(c, 'pick'),
+            ),
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 6, 16, 10),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  '下載會自動放慢節奏（約 1.2 秒 1 章），避免被網站封鎖',
+                  style: TextStyle(fontSize: 11, color: Colors.grey),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (mode == null || !mounted) return;
+
+    List<ChapterRef>? picked;
+    if (mode == 'pick') {
+      picked = await showModalBottomSheet<List<ChapterRef>>(
+        context: context,
+        isScrollControlled: true,
+        showDragHandle: true,
+        builder: (_) => _ChapterPickerSheet(chapters: undownloaded),
+      );
+      if (!mounted) return;
+      if (picked == null || picked.isEmpty) return;
+    }
+
+    setState(() => _busy = true);
+    try {
+      Book b = _book!;
+      if (!_inShelf) b = await _addToShelf();
+      if (mode == 'all') {
+        await _downloads.enqueueBook(b);
+      } else {
+        await _downloads.enqueueChapters(b, picked!);
+      }
+      if (!mounted) return;
+      final n = mode == 'all' ? undownloaded.length : picked!.length;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('已排入下載：$n 章（會自動控制速度）')));
+      setState(() {});
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(errMsg(e))));
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _checkUpdates() async {
+    if (_busy) return;
+    final b = _book!;
+    if (!_inShelf) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('請先加入書架，才能檢查更新')));
+      return;
+    }
+    setState(() => _busy = true);
+    try {
+      final tail = await guarded(
+          context, () => _source.loadToc(b.bookKey, knownChapterCount: b.totalChapters));
+      final added = await _library.mergeNewChapters(b, tail);
+      final fresh = await _library.findById(b.id!);
+      _chapters = await _library.chaptersOf(b);
+      if (!mounted) return;
+      setState(() => _book = fresh);
+      if (added > 0) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('新增 $added 章')));
+        // 有下載紀錄的書自動補抓新章節
+        final hadDownloads = await _db.downloadedCount(b.id!);
+        if (!mounted) return;
+        final auto = context.read<SettingsService>().autoDownloadNew;
+        if (auto && hadDownloads > 0) {
+          await _downloads.enqueueBook(_book!);
+        }
+      } else {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('已是最新')));
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(errMsg(e))));
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final book = _book;
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(book?.title ?? '書籍詳情',
+            maxLines: 1, overflow: TextOverflow.ellipsis),
+      ),
+      body: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : _error != null
+              ? _ErrorView(message: _error!, onRetry: _load)
+              : _buildBody(context, book!),
+    );
+  }
+
+  Widget _buildBody(BuildContext context, Book book) {
+    final source = _registry.byId(book.sourceId);
+    final chapters = _reversed ? _chapters.reversed.toList() : _chapters;
+    // 不再自動捲到「上次閱讀」那一章：目錄上方已有「書籤」可直接續讀，
+    // 使用者要從目錄開頭看全部章回。
+    return ListView.builder(
+      controller: _listCtrl,
+      padding: const EdgeInsets.only(bottom: 24),
+      itemCount: chapters.length + 1,
+      itemBuilder: (context, i) {
+        if (i == 0) {
+          return KeyedSubtree(
+            key: _headerKey,
+            child: _buildHeader(context, book, source),
+          );
+        }
+        final ch = chapters[i - 1];
+        final globalIdx = ch.index;
+        final isLastRead = book.lastChapterIndex == globalIdx;
+        return ListTile(
+          key: isLastRead ? _lastReadKey : null,
+          dense: true,
+          leading: Icon(
+            ch.downloaded ? Icons.check_circle : Icons.cloud_download_outlined,
+            size: 20,
+            color: ch.downloaded ? Theme.of(context).colorScheme.primary : null,
+          ),
+          title: Text(
+            ch.title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+                fontSize: 14,
+                color: isLastRead
+                    ? Theme.of(context).colorScheme.primary
+                    : null,
+                fontWeight: isLastRead ? FontWeight.bold : null),
+          ),
+          trailing: isLastRead
+              ? Text('上次閱讀',
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: Theme.of(context).colorScheme.primary,
+                  ))
+              : null,
+          onTap: () => _openChapter(globalIdx),
+        );
+      },
+    );
+  }
+
+  Future<void> _openChapter(int idx) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      Book b = _book!;
+      if (!_inShelf) b = await _addToShelf();
+      if (!mounted) return;
+      Navigator.of(context).push(MaterialPageRoute(
+        builder: (_) => ReaderPage(book: b, chapters: _chapters, initialIndex: idx),
+      ));
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(errMsg(e))));
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// 書籤區：顯示上次讀到第幾章（可直接續讀），並提供前後各一章快速選取
+  Widget _buildBookmarkSection(BuildContext context, Book book) {
+    final theme = Theme.of(context);
+    final n = _chapters.length;
+    final last = book.lastChapterIndex;
+    final hasLast = last >= 0 && last < n;
+
+    if (!hasLast) {
+      return Card(
+        child: ListTile(
+          leading: const Icon(Icons.bookmark_border),
+          title: const Text('書籤'),
+          subtitle: const Text('還沒有閱讀紀錄；點下方任一章開始閱讀'),
+          trailing: n > 0
+              ? TextButton(
+                  onPressed: _busy ? null : () => _openChapter(0),
+                  child: const Text('從第 1 章'),
+                )
+              : null,
+        ),
+      );
+    }
+
+    final quick = <int>{last - 1, last, last + 1}
+        .where((i) => i >= 0 && i < n)
+        .toList()
+      ..sort();
+
+    return Card(
+      color: theme.colorScheme.secondaryContainer,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.bookmark, size: 18, color: theme.colorScheme.primary),
+                const SizedBox(width: 6),
+                Text('書籤：上次讀到第 ${last + 1} 章',
+                    style: theme.textTheme.titleSmall),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(_chapters[last].title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodyMedium),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                FilledButton.icon(
+                  onPressed: _busy ? null : () => _openChapter(last),
+                  icon: const Icon(Icons.play_arrow, size: 18),
+                  label: const Text('繼續閱讀'),
+                ),
+                const SizedBox(width: 10),
+                Flexible(
+                  child: Text(
+                    book.lastOffset > 0.02 ? '（會回到上次的位置）' : '',
+                    style: theme.textTheme.bodySmall,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text('快速選取', style: theme.textTheme.bodySmall),
+            for (final i in quick)
+              ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(
+                  i == last ? Icons.bookmark : Icons.article_outlined,
+                  size: 18,
+                  color: i == last ? theme.colorScheme.primary : null,
+                ),
+                title: Text(
+                  _chapters[i].title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: i == last ? FontWeight.bold : null,
+                    color: i == last ? theme.colorScheme.primary : null,
+                  ),
+                ),
+                trailing: Text(
+                  i == last ? '上次' : (i < last ? '上一章' : '下一章'),
+                  style: TextStyle(fontSize: 11, color: theme.colorScheme.primary),
+                ),
+                onTap: () => _openChapter(i),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHeader(BuildContext context, Book book, NovelSource source) {
+    return Padding(
+      padding: const EdgeInsets.all(12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(
+                width: 96,
+                height: 134,
+                child: CoverImage(url: book.coverUrl, userAgent: source.userAgent),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(book.title,
+                        style: Theme.of(context).textTheme.titleMedium,
+                        maxLines: 2, overflow: TextOverflow.ellipsis),
+                    const SizedBox(height: 6),
+                    Text('作者：${book.author ?? '未知'}', style: const TextStyle(fontSize: 13)),
+                    if (book.category != null)
+                      Text('分類：${book.category}', style: const TextStyle(fontSize: 13)),
+                    Text('狀態：${book.status ?? '未知'}', style: const TextStyle(fontSize: 13)),
+                    Text(
+                      '章節：${_chapters.isEmpty ? book.totalChapters : _chapters.length}'
+                      '${_downloaded > 0 ? '（已下載 $_downloaded）' : ''}',
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          if (book.intro != null && book.intro!.isNotEmpty)
+            Text(
+              book.intro!,
+              style: const TextStyle(fontSize: 13, height: 1.5),
+              maxLines: 4,
+              overflow: TextOverflow.ellipsis,
+            ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              if (!_inShelf)
+                FilledButton.icon(
+                  onPressed: _busy ? null : _addToShelf,
+                  icon: const Icon(Icons.bookmark_add_outlined, size: 18),
+                  label: const Text('加入書架'),
+                ),
+              FilledButton.icon(
+                onPressed: _busy ? null : _startReading,
+                icon: const Icon(Icons.menu_book_outlined, size: 18),
+                label: Text(book.lastChapterIndex >= 0 && _inShelf ? '繼續閱讀' : '開始閱讀'),
+              ),
+              FilledButton.tonalIcon(
+                onPressed: _busy ? null : _batchDownload,
+                icon: const Icon(Icons.download_for_offline_outlined, size: 18),
+                label: const Text('批次下載'),
+              ),
+              FilledButton.tonalIcon(
+                onPressed: _busy ? null : _checkUpdates,
+                icon: const Icon(Icons.sync_outlined, size: 18),
+                label: const Text('檢查更新'),
+              ),
+            ],
+          ),
+          if (_inShelf) _DownloadProgressCard(bookId: book.id!),
+          const SizedBox(height: 12),
+          // 第一區：書籤 + 快速選取（上次閱讀的前／後各一章）
+          _buildBookmarkSection(context, book),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Text('全部章回（${_chapters.length}）',
+                  style: Theme.of(context).textTheme.titleSmall),
+              const Spacer(),
+              SegmentedButton<bool>(
+                segments: const [
+                  ButtonSegment(value: false, label: Text('正序')),
+                  ButtonSegment(value: true, label: Text('倒序')),
+                ],
+                selected: {_reversed},
+                onSelectionChanged: _chapters.isEmpty
+                    ? null
+                    : (v) {
+                        setState(() => _reversed = v.first);
+                        // 只記住「這本書」的選擇，下次進這本的目錄直接沿用
+                        final key = _orderKey ??
+                            '${_book!.sourceId}:${_book!.bookKey}';
+                        _orderKey = key;
+                        context
+                            .read<SettingsService>()
+                            .setChapterReversed(key, v.first);
+                      },
+                showSelectedIcon: false,
+              ),
+            ],
+          ),
+          const Divider(height: 16),
+        ],
+      ),
+    );
+  }
+}
+
+/// 即時下載進度（用 record selector 精準重建）
+class _DownloadProgressCard extends StatelessWidget {
+  final int bookId;
+  const _DownloadProgressCard({required this.bookId});
+
+  @override
+  Widget build(BuildContext context) {
+    final downloads = context.watch<DownloadManager>();
+    final st = downloads.stateOf(bookId);
+    if (st == null) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: LinearProgressIndicator(
+                  value: st.total <= 0 ? 1 : (st.done / st.total).clamp(0, 1),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Text('下載進度 ${st.done} / ${st.total}'
+                  '${st.failed > 0 ? '（失敗 ${st.failed}）' : ''}',
+                  style: const TextStyle(fontSize: 12)),
+              if (st.running)
+                IconButton(
+                  icon: const Icon(Icons.pause_circle_outline, size: 20),
+                  tooltip: '暫停',
+                  onPressed: () => downloads.pause(bookId),
+                )
+              else if (st.cfBlocked)
+                FilledButton.tonal(
+                  onPressed: () => _solveCf(context, downloads),
+                  child: const Text('重新驗證'),
+                )
+              else if (st.paused || st.failed > 0)
+                IconButton(
+                  icon: const Icon(Icons.play_circle_outline, size: 20),
+                  tooltip: st.failed > 0 ? '重試' : '繼續',
+                  onPressed: () => downloads.resume(bookId),
+                ),
+            ],
+          ),
+          if (st.error != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                st.error!,
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                    fontSize: 11,
+                    color: Theme.of(context).colorScheme.error),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _solveCf(BuildContext context, DownloadManager downloads) async {
+    final http = context.read<HttpService>();
+    final ok = await CfSolver.solve(
+      context,
+      http,
+      url: 'https://twkan.com/',
+    );
+    if (ok) downloads.resume(bookId);
+  }
+}
+
+class _ErrorView extends StatelessWidget {
+  final String message;
+  final VoidCallback onRetry;
+  const _ErrorView({required this.message, required this.onRetry});
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Text(message, textAlign: TextAlign.center),
+            const SizedBox(height: 16),
+            FilledButton(onPressed: onRetry, child: const Text('重試')),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 勾選要下載的章節（只列出還沒下載的）
+class _ChapterPickerSheet extends StatefulWidget {
+  final List<ChapterRef> chapters;
+  const _ChapterPickerSheet({required this.chapters});
+
+  @override
+  State<_ChapterPickerSheet> createState() => _ChapterPickerSheetState();
+}
+
+class _ChapterPickerSheetState extends State<_ChapterPickerSheet> {
+  late final Set<String> _sel =
+      widget.chapters.map((c) => c.key).toSet();
+
+  @override
+  Widget build(BuildContext context) {
+    final height = MediaQuery.of(context).size.height * 0.8;
+    return SizedBox(
+      height: height,
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 8, 4),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '已選 ${_sel.length} / ${widget.chapters.length} 章',
+                    style: const TextStyle(
+                        fontSize: 15, fontWeight: FontWeight.bold),
+                  ),
+                ),
+                TextButton(
+                  onPressed: () => setState(() {
+                    _sel
+                      ..clear()
+                      ..addAll(widget.chapters.map((c) => c.key));
+                  }),
+                  child: const Text('全選'),
+                ),
+                TextButton(
+                  onPressed: () => setState(() => _sel.clear()),
+                  child: const Text('全不選'),
+                ),
+              ],
+            ),
+          ),
+          const Divider(height: 1),
+          Expanded(
+            child: ListView.builder(
+              itemCount: widget.chapters.length,
+              itemBuilder: (c, i) {
+                final ch = widget.chapters[i];
+                final checked = _sel.contains(ch.key);
+                return CheckboxListTile(
+                  dense: true,
+                  value: checked,
+                  onChanged: (v) => setState(() {
+                    if (v == true) {
+                      _sel.add(ch.key);
+                    } else {
+                      _sel.remove(ch.key);
+                    }
+                  }),
+                  title: Text(
+                    ch.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 13),
+                  ),
+                  subtitle: Text('第 ${ch.index + 1} 章',
+                      style: const TextStyle(fontSize: 11)),
+                );
+              },
+            ),
+          ),
+          const Divider(height: 1),
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: SizedBox(
+              width: double.infinity,
+              child: FilledButton(
+                onPressed: _sel.isEmpty
+                    ? null
+                    : () {
+                        final picked = widget.chapters
+                            .where((c) => _sel.contains(c.key))
+                            .toList();
+                        Navigator.pop(context, picked);
+                      },
+                child: Text(_sel.isEmpty
+                    ? '請至少選 1 章'
+                    : '開始下載（${_sel.length} 章）'),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

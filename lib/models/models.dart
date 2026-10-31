@@ -1,0 +1,180 @@
+/// 資料模型：書籍、章節、搜尋結果、下載狀態
+library;
+
+/// 一本書（書架上的單位）
+class Book {
+  final String sourceId; // 書源 id：twkan / xsw
+  final String bookKey; // 書源內部書籍 id
+  int? id; // 資料庫 row id（未入庫時為 null）
+
+  String title;
+  String? author;
+  String? category;
+  String? status; // 連載中 / 完本 ...
+  String? intro;
+  String? coverUrl;
+
+  int totalChapters; // 目錄快取的章節數
+  int lastChapterIndex; // 上次閱讀章節（-1 = 沒讀過）
+  double lastOffset; // 章節內閱讀位置（0.0 ~ 1.0 捲動比例）
+  int? lastReadAt; // 上次閱讀時間（ms）
+  int pendingNew; // 尚未開啟看過的新章節數（徽章）
+
+  int? addedAt; // ms since epoch
+  int? updatedAt; // 目錄最後檢查更新時間
+
+  Book({
+    required this.sourceId,
+    required this.bookKey,
+    required this.title,
+    this.id,
+    this.author,
+    this.category,
+    this.status,
+    this.intro,
+    this.coverUrl,
+    this.totalChapters = 0,
+    this.lastChapterIndex = -1,
+    this.lastOffset = 0,
+    this.lastReadAt,
+    this.pendingNew = 0,
+    this.addedAt,
+    this.updatedAt,
+  });
+
+  Map<String, Object?> toRow() => {
+        'source_id': sourceId,
+        'book_key': bookKey,
+        'title': title,
+        'author': author,
+        'category': category,
+        'status': status,
+        'intro': intro,
+        'cover_url': coverUrl,
+        'total_chapters': totalChapters,
+        'last_chapter_index': lastChapterIndex,
+        'last_offset': lastOffset,
+        'last_read_at': lastReadAt,
+        'pending_new': pendingNew,
+        'added_at': addedAt,
+        'updated_at': updatedAt,
+      };
+
+  static Book fromRow(Map<String, Object?> r) => Book(
+        id: r['id'] as int?,
+        sourceId: r['source_id'] as String,
+        bookKey: r['book_key'] as String,
+        title: (r['title'] as String?) ?? '(未命名)',
+        author: r['author'] as String?,
+        category: r['category'] as String?,
+        status: r['status'] as String?,
+        intro: r['intro'] as String?,
+        coverUrl: r['cover_url'] as String?,
+        totalChapters: (r['total_chapters'] as int?) ?? 0,
+        lastChapterIndex: (r['last_chapter_index'] as int?) ?? -1,
+        lastOffset: (r['last_offset'] as num?)?.toDouble() ?? 0,
+        lastReadAt: r['last_read_at'] as int?,
+        pendingNew: (r['pending_new'] as int?) ?? 0,
+        addedAt: r['added_at'] as int?,
+        updatedAt: r['updated_at'] as int?,
+      );
+
+  Book copyWith({int? id, int? totalChapters, int? lastChapterIndex, double? lastOffset, int? updatedAt, int? lastReadAt, int? pendingNew}) =>
+      Book(
+        sourceId: sourceId,
+        bookKey: bookKey,
+        id: id ?? this.id,
+        title: title,
+        author: author,
+        category: category,
+        status: status,
+        intro: intro,
+        coverUrl: coverUrl,
+        totalChapters: totalChapters ?? this.totalChapters,
+        lastChapterIndex: lastChapterIndex ?? this.lastChapterIndex,
+        lastOffset: lastOffset ?? this.lastOffset,
+        lastReadAt: lastReadAt ?? this.lastReadAt,
+        pendingNew: pendingNew ?? this.pendingNew,
+        addedAt: addedAt,
+        updatedAt: updatedAt ?? this.updatedAt,
+      );
+}
+
+/// 目錄中的一個章節
+class ChapterRef {
+  final String key; // 書源內部章節 id
+  final String url; // 完整網址
+  final String title;
+  final int index; // 0 起算順序
+  bool downloaded;
+
+  ChapterRef({
+    required this.key,
+    required this.url,
+    required this.title,
+    required this.index,
+    this.downloaded = false,
+  });
+}
+
+/// 章節正文
+class ChapterContent {
+  final String title;
+  final List<String> paragraphs;
+  ChapterContent({required this.title, required this.paragraphs});
+}
+
+/// 排行榜（書源提供的書單入口）
+class RankingBoard {
+  final String id;
+  final String name;
+  final String url; // 第 1 頁網址
+  final bool paged; // 是否支援翻頁
+  RankingBoard({required this.id, required this.name, required this.url, this.paged = false});
+}
+
+/// 搜尋結果項目
+class SearchResultItem {
+  final String sourceId;
+  final String bookKey;
+  final String title;
+  final String? author;
+  final String? latestChapter;
+  final String? coverUrl;
+  final String? intro;
+  final String? status;
+
+  SearchResultItem({
+    required this.sourceId,
+    required this.bookKey,
+    required this.title,
+    this.author,
+    this.latestChapter,
+    this.coverUrl,
+    this.intro,
+    this.status,
+  });
+}
+
+/// 單本書的下載進度
+class DownloadState {
+  int total;
+  int done;
+  int failed;
+  bool running;
+  bool paused;
+  bool cfBlocked; // 需要 Cloudflare 驗證
+  String? error;
+
+  DownloadState({
+    this.total = 0,
+    this.done = 0,
+    this.failed = 0,
+    this.running = false,
+    this.paused = false,
+    this.cfBlocked = false,
+    this.error,
+  });
+
+  double get progress => total <= 0 ? 0 : done / total;
+}

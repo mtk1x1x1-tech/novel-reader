@@ -1,0 +1,162 @@
+name: iOS build
+
+# 用 GitHub 的 macOS runner 編譯 iOS（不需要自己有 Mac）
+#
+# 兩種產物：
+#   1) iOS-unsigned-app：未簽章的 Runner.app（.zip）→ 用 Sideloadly/AltStore 之類工具
+#      搭配自己的 Apple ID 簽名後安裝（免費 Apple ID 也可以，但憑證 7 天要重簽）
+#   2) iOS-ipa：若有設定簽章 secrets，會建置 IPA 並上傳 TestFlight
+#      （需要付費 Apple Developer Program：$99/年）
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'lib/**'
+      - 'ios/**'
+      - 'assets/**'
+      - 'pubspec.yaml'
+      - 'pubspec.lock'
+
+jobs:
+  # 先檢查有沒有設定簽章 secrets（用來決定要不要跑 TestFlight 那條）
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      has_signing: ${{ steps.check.outputs.value }}
+    steps:
+      - id: check
+        env:
+          CERT: ${{ secrets.IOS_DIST_CERT_P12 }}
+          PROFILE: ${{ secrets.IOS_PROVISIONING_PROFILE }}
+          ASC_KEY: ${{ secrets.APPSTORE_API_KEY_P8 }}
+        run: |
+          if [ -n "$CERT" ] && [ -n "$PROFILE" ] && [ -n "$ASC_KEY" ]; then
+            echo "value=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  unsigned:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安裝 Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+
+      - run: flutter pub get
+
+      - name: 品質關卡（分析 + 測試）
+        run: |
+          flutter analyze
+          flutter test
+
+      - name: 建置 iOS（未簽章）
+        run: flutter build ios --release --no-codesign
+
+      - name: 打包 .app
+        run: |
+          cd build/ios/iphoneos
+          zip -qry Runner-unsigned.zip Runner.app
+          ls -lh Runner-unsigned.zip
+
+      - name: 上傳未簽章 App
+        uses: actions/upload-artifact@v4
+        with:
+          name: iOS-unsigned-app
+          path: build/ios/iphoneos/Runner-unsigned.zip
+          if-no-files-found: error
+
+  ipa-testflight:
+    needs: check
+    if: needs.check.outputs.has_signing == 'true'
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安裝 Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+
+      - run: flutter pub get
+
+      # 匯入發佈憑證到臨時 keychain
+      - name: 匯入簽章憑證與描述檔
+        env:
+          CERT_P12_BASE64: ${{ secrets.IOS_DIST_CERT_P12 }}
+          CERT_PASSWORD: ${{ secrets.IOS_DIST_CERT_PASSWORD }}
+          PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE }}
+        run: |
+          set -e
+          KEYCHAIN=ci-signing.keychain-db
+          KEYCHAIN_PASS=$(openssl rand -hex 16)
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN"
+          security set-keychain-settings -lut 3600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN"
+          echo "$CERT_P12_BASE64" | base64 -d > /tmp/cert.p12
+          security import /tmp/cert.p12 -k "$KEYCHAIN" -P "$CERT_PASSWORD" \
+            -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple:,codesign: \
+            -s -k "$KEYCHAIN_PASS" "$KEYCHAIN"
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
+          echo "$PROFILE_BASE64" | base64 -d > /tmp/profile.mobileprovision
+          cp /tmp/profile.mobileprovision ~/Library/MobileDevice/Provisioning\ Profiles/
+
+      # Flutter 的 Xcode 專案預設沒有填 Team，這裡從 secret 補上
+      - name: 設定 DEVELOPMENT_TEAM
+        env:
+          TEAM: ${{ secrets.IOS_TEAM_ID }}
+        run: |
+          set -e
+          if [ -z "$TEAM" ]; then echo "缺少 IOS_TEAM_ID"; exit 1; fi
+          sed -i '' "s/DEVELOPMENT_TEAM = [^;]*;/DEVELOPMENT_TEAM = $TEAM;/g" ios/Runner.xcodeproj/project.pbxproj
+          grep -c "DEVELOPMENT_TEAM = $TEAM;" ios/Runner.xcodeproj/project.pbxproj
+
+      - name: 建置 IPA
+        env:
+          TEAM: ${{ secrets.IOS_TEAM_ID }}
+        run: |
+          set -e
+          # 注意：XML 宣告必須在第一個字元，所以用 printf 產生（不要用有縮排的 heredoc）
+          printf '%s\n' \
+            '<?xml version="1.0" encoding="UTF-8"?>' \
+            '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
+            '<plist version="1.0">' \
+            '<dict>' \
+            '  <key>method</key><string>app-store-connect</string>' \
+            "  <key>teamID</key><string>$TEAM</string>" \
+            '  <key>signingStyle</key><string>manual</string>' \
+            '  <key>uploadSymbols</key><true/>' \
+            '</dict>' \
+            '</plist>' > /tmp/ExportOptions.plist
+          flutter build ipa --release --export-options-plist=/tmp/ExportOptions.plist
+
+      - name: 上傳 IPA 成品
+        uses: actions/upload-artifact@v4
+        with:
+          name: iOS-ipa
+          path: build/ios/ipa/*.ipa
+          if-no-files-found: error
+
+      # 直接上傳 TestFlight（需 App Store Connect API Key）
+      - name: 上傳到 TestFlight
+        env:
+          ASC_KEY_ID: ${{ secrets.APPSTORE_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.APPSTORE_API_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.APPSTORE_API_KEY_P8 }}
+        run: |
+          set -e
+          mkdir -p ~/private_keys
+          echo "$ASC_KEY_P8" > ~/private_keys/AuthKey_$ASC_KEY_ID.p8
+          IPA=$(ls build/ios/ipa/*.ipa | head -1)
+          xcrun altool --upload-app --type ios --file "$IPA" \
+            --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"

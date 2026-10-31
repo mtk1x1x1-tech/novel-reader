@@ -1,0 +1,79 @@
+# Miscellaneous
+*.class
+*.log
+*.pyc
+*.swp
+.DS_Store
+.atom/
+.build/
+.buildlog/
+.history
+.svn/
+.swiftpm/
+migrate_working_dir/
+
+# IntelliJ related
+*.iml
+*.ipr
+*.iws
+.idea/
+
+# The .vscode folder contains launch configuration and tasks you configure in
+# VS Code which you may wish to be included in version control, so this line
+# is commented out by default.
+#.vscode/
+
+# Flutter/Dart/Pub related
+**/doc/api/
+**/ios/Flutter/.last_build_id
+.dart_tool/
+.flutter-plugins-dependencies
+.pub-cache/
+.pub/
+/build/
+/coverage/
+
+# Symbolication related
+app.*.symbols
+
+# Obfuscation related
+app.*.map.json
+
+# Android Studio will place build artifacts here
+/android/app/debug
+/android/app/profile
+/android/app/release
+
+# Widget Preview related
+.widget_preview/
+
+# ==== 這個專案額外排除（重要：不要把簽章機密放進 repo）====
+# Android 簽章（金鑰與密碼已在專案外，這裡再擋一次避免誤加）
+android/key.properties
+**/*.jks
+**/*.keystore
+android/local.properties
+/android/.gradle/
+/android/build/
+ios/build/
+/android/app/.cwd
+/android/app/release/
+/android/app/debug/
+/android/app/profile/
+
+# 打包產物
+*.apk
+*.aab
+*.ipa
+*.app
+
+# iOS 相關（Pods 由 CI 產生）
+ios/Pods/
+ios/.symlinks/
+ios/Podfile.lock
+
+# 本機暫存 / 工具輸出
+_tmp/
+scratch/
+*.orig
+*.rej

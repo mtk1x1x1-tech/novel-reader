@@ -1,0 +1,274 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../models/custom_rule.dart';
+import '../models/source_def.dart';
+import '../models/sync_payload.dart';
+import 'custom_source_store.dart';
+import 'db.dart';
+import 'settings.dart';
+import 'source_def_store.dart';
+import 'sync_backends.dart';
+import 'sync_crypto.dart';
+import 'token_store.dart';
+
+/// 雲端同步：把「書庫＋閱讀進度＋書籤＋書源」打包成**加密檔案**，
+/// 放到使用者自己的雲端（WebDAV／自選資料夾），多台裝置即可同步。
+///
+/// 隱私：檔案一律用同步密碼加密（AES-256-GCM），雲端服務商看不到內容。
+/// 不同步：Cloudflare cookie、已下載內文（預設）。
+class SyncService extends ChangeNotifier {
+  final AppDatabase db;
+  final SettingsService settings;
+  final CustomSourceStore customStore;
+  final SourceDefStore defStore;
+
+  SyncService({
+    required this.db,
+    required this.settings,
+    required this.customStore,
+    required this.defStore,
+  });
+
+  static const _kEnabled = 'sync_enabled';
+  static const _kUrl = 'sync_webdav_url';
+  static const _kUser = 'sync_webdav_user';
+  static const _kFile = 'sync_file_name';
+  static const _kChapters = 'sync_include_chapters';
+  static const _kSettings = 'sync_include_settings';
+  static const _kDeviceId = 'sync_device_id';
+  static const _kLastAt = 'sync_last_at';
+  static const _kPass = 'sync_password'; // 存加密儲存
+  static const _kWebdavPass = 'sync_webdav_password'; // 存加密儲存
+
+  bool enabled = false;
+  String webdavUrl = '';
+  String webdavUser = '';
+  String webdavPassword = '';
+  String fileName = 'novel-sync.nsync';
+  String syncPassword = '';
+  bool syncChapters = true;
+  bool syncSettings = false;
+
+  String deviceId = '';
+  String deviceName = '';
+
+  int lastSyncAt = 0;
+  String lastResult = '';
+  bool busy = false;
+
+  Future<void> load() async {
+    final sp = await SharedPreferences.getInstance();
+    enabled = sp.getBool(_kEnabled) ?? false;
+    webdavUrl = sp.getString(_kUrl) ?? '';
+    webdavUser = sp.getString(_kUser) ?? '';
+    fileName = sp.getString(_kFile) ?? 'novel-sync.nsync';
+    syncChapters = sp.getBool(_kChapters) ?? true;
+    syncSettings = sp.getBool(_kSettings) ?? false;
+    lastSyncAt = sp.getInt(_kLastAt) ?? 0;
+    syncPassword = await TokenStore.read(_kPass) ?? '';
+    webdavPassword = await TokenStore.read(_kWebdavPass) ?? '';
+
+    deviceId = sp.getString(_kDeviceId) ?? '';
+    if (deviceId.isEmpty) {
+      final r = Random.secure();
+      deviceId = List.generate(8, (_) => r.nextInt(16).toRadixString(16)).join();
+      await sp.setString(_kDeviceId, deviceId);
+    }
+    deviceName = Platform.isIOS ? 'iOS 裝置' : (Platform.isAndroid ? 'Android 裝置' : '桌面裝置');
+    notifyListeners();
+    // 開機時嘗試自動同步（未啟用／未設定時會直接返回）
+    autoSyncIfEnabled();
+  }
+
+  Future<void> saveConfig() async {
+    final sp = await SharedPreferences.getInstance();
+    await sp.setBool(_kEnabled, enabled);
+    await sp.setString(_kUrl, webdavUrl);
+    await sp.setString(_kUser, webdavUser);
+    await sp.setString(_kFile, fileName);
+    await sp.setBool(_kChapters, syncChapters);
+    await sp.setBool(_kSettings, syncSettings);
+    // 密碼放加密儲存，不放一般偏好設定
+    await TokenStore.write(_kPass, syncPassword);
+    await TokenStore.write(_kWebdavPass, webdavPassword);
+    notifyListeners();
+  }
+
+  SyncBackend? buildBackend() {
+    if (webdavUrl.trim().isEmpty) return null;
+    return WebDavBackend(
+      baseUrl: webdavUrl,
+      username: webdavUser,
+      password: webdavPassword,
+      fileName: fileName.trim().isEmpty ? 'novel-sync.nsync' : fileName.trim(),
+    );
+  }
+
+  bool get ready =>
+      webdavUrl.trim().isNotEmpty && syncPassword.trim().isNotEmpty;
+
+  // ===================== 打包／套用 =====================
+
+  Future<SyncPayload> buildLocal() async {
+    final books = (await db.booksForSync()).map(SyncBook.fromRow).toList();
+    final chapters = syncChapters
+        ? (await db.chaptersForSync()).map(SyncChapter.fromRow).toList()
+        : <SyncChapter>[];
+    return SyncPayload(
+      deviceId: deviceId,
+      deviceName: deviceName,
+      exportedAt: DateTime.now().millisecondsSinceEpoch,
+      books: books,
+      chapters: chapters,
+      sources: SyncSources(
+        defs: defStore.defs.map((d) => d.toJson()).toList(),
+        customRules: customStore.rules.map((r) => r.toJson()).toList(),
+        disabled: List<String>.of(settings.disabledSources),
+        names: Map<String, String>.of(settings.sourceNames),
+      ),
+      settings: syncSettings ? _localSettings() : const {},
+      chapterOrder: Map<String, bool>.of(settings.chapterOrder),
+    );
+  }
+
+  Map<String, Object?> _localSettings() => {
+        'font_size': settings.fontSize,
+        'theme_index': settings.themeIndex,
+        'shelf_sort_index': settings.shelfSortIndex,
+        'auto_download_new': settings.autoDownloadNew,
+        'keep_screen_on': settings.keepScreenOn,
+        'tts_rate': settings.ttsRate,
+      };
+
+  Future<void> apply(SyncPayload p) async {
+    await db.applySyncedBooks(p.books.map((b) => b.toRow()).toList());
+    if (syncChapters && p.chapters.isNotEmpty) {
+      await db.applySyncedChapters(p.chapters.map((c) => c.toRow()).toList());
+    }
+
+    // 書源設定檔 / 自訂書源
+    for (final d in p.sources.defs) {
+      final def = SourceDef.fromJson(d);
+      if (def.validate() == null) await defStore.upsert(def);
+    }
+    for (final r in p.sources.customRules) {
+      await customStore.upsert(CustomRule.fromJson(r));
+    }
+    // 隱藏清單與改名：以同步檔為準
+    settings.disabledSources
+      ..clear()
+      ..addAll(p.sources.disabled);
+    settings.sourceNames
+      ..clear()
+      ..addAll(p.sources.names);
+    await settings.saveSources();
+
+    // 目錄排序
+    for (final e in p.chapterOrder.entries) {
+      await settings.setChapterReversed(e.key, e.value);
+    }
+
+    // 閱讀器設定（可選）
+    if (syncSettings && p.settings.isNotEmpty) {
+      final s = p.settings;
+      if (s['font_size'] is num) await settings.setFontSize((s['font_size'] as num).toDouble());
+      if (s['theme_index'] is num) await settings.setThemeIndex((s['theme_index'] as num).toInt());
+      if (s['shelf_sort_index'] is num) {
+        await settings.setShelfSortIndex((s['shelf_sort_index'] as num).toInt());
+      }
+      if (s['auto_download_new'] is bool) {
+        await settings.setAutoDownloadNew(s['auto_download_new'] as bool);
+      }
+      if (s['keep_screen_on'] is bool) {
+        await settings.setKeepScreenOn(s['keep_screen_on'] as bool);
+      }
+      if (s['tts_rate'] is num) await settings.setTtsRate((s['tts_rate'] as num).toDouble());
+    }
+  }
+
+  // ===================== 同步流程 =====================
+
+  Future<Uint8List> exportBytes() async {
+    final payload = await buildLocal();
+    return SyncCrypto.encryptBytes(
+        utf8.encode(jsonEncode(payload.toJson())), syncPassword);
+  }
+
+  /// 匯入一個同步檔（手動）：解密 → 合併 → 套用
+  Future<String> importBytes(Uint8List bytes) async {
+    final plain = await SyncCrypto.decryptBytes(bytes, syncPassword);
+    final remote = SyncPayload.fromJson(
+        Map<String, Object?>.from(jsonDecode(utf8.decode(plain)) as Map));
+    final local = await buildLocal();
+    final merged = SyncPayload.merge(local, remote);
+    await apply(merged);
+    final stat = '匯入完成：${remote.books.length} 本書（合併後 ${merged.books.length} 本）';
+    lastResult = stat;
+    lastSyncAt = DateTime.now().millisecondsSinceEpoch;
+    notifyListeners();
+    return stat;
+  }
+
+  /// 立即同步（WebDAV）：下載 → 解密 → 合併 → 套用 → 重新打包上傳
+  Future<String> syncNow() async {
+    final backend = buildBackend();
+    if (backend == null) throw Exception('請先設定 WebDAV 網址');
+    if (syncPassword.trim().isEmpty) throw Exception('請先設定同步密碼（用來加密同步檔）');
+
+    busy = true;
+    lastResult = '同步中…';
+    notifyListeners();
+    try {
+      final local = await buildLocal();
+      SyncPayload merged = local;
+      var remoteBooks = 0;
+
+      final bytes = await backend.download();
+      if (bytes != null && bytes.isNotEmpty) {
+        final plain = await SyncCrypto.decryptBytes(bytes, syncPassword);
+        final remote = SyncPayload.fromJson(
+            Map<String, Object?>.from(jsonDecode(utf8.decode(plain)) as Map));
+        remoteBooks = remote.books.length;
+        merged = SyncPayload.merge(local, remote);
+      }
+
+      await apply(merged);
+      // 套用後重新打包（此時已包含合併結果）
+      final out = await buildLocal();
+      out.exportedAt = DateTime.now().millisecondsSinceEpoch;
+      final encrypted = await SyncCrypto.encryptBytes(
+          utf8.encode(jsonEncode(out.toJson())), syncPassword);
+      await backend.upload(encrypted);
+
+      lastSyncAt = DateTime.now().millisecondsSinceEpoch;
+      lastResult = '同步完成：本機 ${local.books.length} 本、雲端 $remoteBooks 本，'
+          '合併後 ${out.books.length} 本';
+      final sp = await SharedPreferences.getInstance();
+      await sp.setInt(_kLastAt, lastSyncAt);
+      return lastResult;
+    } catch (e) {
+      lastResult = '同步失敗：$e';
+      rethrow;
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  /// 開機／回到前景時自動同步（有節流，失敗不吵使用者）
+  Future<void> autoSyncIfEnabled() async {
+    if (!enabled || !ready || busy) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now - lastSyncAt < 3 * 60 * 1000) return; // 3 分鐘內已同步過
+    try {
+      await syncNow();
+    } catch (_) {
+      // 自動同步失敗不打擾使用者（可在設定頁看上次結果）
+    }
+  }
+}

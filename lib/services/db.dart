@@ -1,0 +1,350 @@
+import 'dart:convert';
+
+import 'package:path/path.dart' as p;
+import 'package:sqflite/sqflite.dart';
+
+import '../models/models.dart';
+
+/// 本機資料庫：書架、章節目錄與下載內容
+class AppDatabase {
+  Database? _db;
+
+  Future<Database> get db async {
+    _db ??= await _open();
+    return _db!;
+  }
+
+  Future<Database> _open() async {
+    final dir = await getDatabasesPath();
+    return openDatabase(
+      p.join(dir, 'novel_reader.db'),
+      version: 3,
+      onCreate: (db, version) async {
+        await db.execute('''
+          CREATE TABLE books(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            source_id TEXT NOT NULL,
+            book_key TEXT NOT NULL,
+            title TEXT NOT NULL,
+            author TEXT, category TEXT, status TEXT, intro TEXT, cover_url TEXT,
+            total_chapters INTEGER DEFAULT 0,
+            last_chapter_index INTEGER DEFAULT -1,
+            last_offset REAL DEFAULT 0,
+            last_read_at INTEGER,
+            pending_new INTEGER DEFAULT 0,
+            added_at INTEGER, updated_at INTEGER,
+            deleted_at INTEGER,
+            rev TEXT,
+            UNIQUE(source_id, book_key)
+          )
+        ''');
+        await db.execute('''
+          CREATE TABLE chapters(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            book_id INTEGER NOT NULL,
+            chapter_key TEXT NOT NULL,
+            title TEXT, url TEXT,
+            idx INTEGER NOT NULL,
+            downloaded INTEGER DEFAULT 0,
+            content TEXT,
+            UNIQUE(book_id, chapter_key)
+          )
+        ''');
+        await db.execute('CREATE INDEX idx_chapters_book ON chapters(book_id, idx)');
+      },
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) {
+          await db.execute('ALTER TABLE books ADD COLUMN last_read_at INTEGER');
+          await db.execute(
+              'ALTER TABLE books ADD COLUMN pending_new INTEGER DEFAULT 0');
+        }
+        if (oldVersion < 3) {
+          // 雲端同步用：墓碑（刪除痕跡）與版本標記
+          await db.execute('ALTER TABLE books ADD COLUMN deleted_at INTEGER');
+          await db.execute('ALTER TABLE books ADD COLUMN rev TEXT');
+        }
+      },
+    );
+  }
+
+  // ---------- 書籍 ----------
+
+  Future<int> upsertBook(Book b) async {
+    final database = await db;
+    final rows = await database.query('books',
+        where: 'source_id = ? AND book_key = ?',
+        whereArgs: [b.sourceId, b.bookKey],
+        limit: 1);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final row = {
+      ...b.toRow(),
+      'added_at': b.addedAt ?? now,
+      'updated_at': b.updatedAt ?? now,
+    };
+    if (rows.isEmpty) {
+      return database.insert('books', row);
+    }
+    final id = rows.first['id'] as int;
+    // 不覆蓋閱讀進度與徽章（row 裡的值來自記憶體模型，可能過期）
+    row.remove('last_chapter_index');
+    row.remove('last_offset');
+    row.remove('last_read_at');
+    row.remove('pending_new');
+    await database.update('books', row, where: 'id = ?', whereArgs: [id]);
+    return id;
+  }
+
+  /// 書架上的書（預設不含已刪除的墓碑）
+  Future<List<Book>> getBooks({bool includeDeleted = false}) async {
+    final database = await db;
+    final rows = await database.query('books',
+        where: includeDeleted ? null : 'deleted_at IS NULL',
+        orderBy: 'added_at DESC');
+    return rows.map(Book.fromRow).toList();
+  }
+
+  Future<Book?> getBook(int id) async {
+    final database = await db;
+    final rows = await database.query('books', where: 'id = ?', whereArgs: [id], limit: 1);
+    return rows.isEmpty ? null : Book.fromRow(rows.first);
+  }
+
+  Future<Book?> findBook(String sourceId, String bookKey) async {
+    final database = await db;
+    final rows = await database.query('books',
+        where: 'source_id = ? AND book_key = ?',
+        whereArgs: [sourceId, bookKey],
+        limit: 1);
+    return rows.isEmpty ? null : Book.fromRow(rows.first);
+  }
+
+  /// 從書架移除：留下「墓碑」讓雲端同步可以傳播這個刪除；
+  /// 已下載的章節內容直接刪掉（不再佔空間，之後需要時重新抓）。
+  Future<void> deleteBook(int id, {String rev = ''}) async {
+    final database = await db;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    await database.delete('chapters', where: 'book_id = ?', whereArgs: [id]);
+    await database.update(
+        'books',
+        {'deleted_at': now, 'updated_at': now, if (rev.isNotEmpty) 'rev': rev},
+        where: 'id = ?',
+        whereArgs: [id]);
+  }
+
+  // ---------- 雲端同步用 ----------
+
+  /// 全部書本（含墓碑）→ 給同步匯出用
+  Future<List<Map<String, Object?>>> booksForSync() async {
+    final database = await db;
+    return database.query('books');
+  }
+
+  /// 章節清單（不含內文）→ 給同步匯出用
+  Future<List<Map<String, Object?>>> chaptersForSync() async {
+    final database = await db;
+    final rows = await database.query('chapters',
+        columns: ['book_id', 'chapter_key', 'title', 'url', 'idx']);
+    final books = <int, Map<String, Object?>>{};
+    for (final b in await database.query('books',
+        columns: ['id', 'source_id', 'book_key'])) {
+      books[b['id'] as int] = b;
+    }
+    return [
+      for (final r in rows)
+        if (books[r['book_id']] != null)
+          {
+            'source_id': books[r['book_id']]!['source_id'],
+            'book_key': books[r['book_id']]!['book_key'],
+            'chapter_key': r['chapter_key'],
+            'title': r['title'],
+            'url': r['url'],
+            'idx': r['idx'],
+          }
+    ];
+  }
+
+  /// 套用同步合併後的書本資料（整列覆寫；不動章節內容）
+  Future<void> applySyncedBooks(List<Map<String, Object?>> rows) async {
+    final database = await db;
+    await database.transaction((txn) async {
+      for (final r in rows) {
+        final existing = await txn.query('books',
+            columns: ['id'],
+            where: 'source_id = ? AND book_key = ?',
+            whereArgs: [r['source_id'], r['book_key']],
+            limit: 1);
+        if (existing.isEmpty) {
+          await txn.insert('books', r,
+              conflictAlgorithm: ConflictAlgorithm.replace);
+        } else {
+          await txn.update('books', r,
+              where: 'id = ?', whereArgs: [existing.first['id']]);
+        }
+      }
+    });
+  }
+
+  /// 補上遠端有、本機沒有的章節（不含內文；已有的話保留本機下載內容）
+  Future<void> applySyncedChapters(List<Map<String, Object?>> rows) async {
+    final database = await db;
+    await database.transaction((txn) async {
+      final cache = <String, int?>{};
+      for (final r in rows) {
+        final sid = r['source_id'];
+        final bk = r['book_key'];
+        final cacheKey = '$sid\u0001$bk';
+        var bookId = cache[cacheKey];
+        if (bookId == null && !cache.containsKey(cacheKey)) {
+          final found = await txn.query('books',
+              columns: ['id'],
+              where: 'source_id = ? AND book_key = ?',
+              whereArgs: [sid, bk],
+              limit: 1);
+          bookId = found.isEmpty ? null : found.first['id'] as int;
+          cache[cacheKey] = bookId;
+        }
+        if (bookId == null) continue;
+        await txn.insert(
+            'chapters',
+            {
+              'book_id': bookId,
+              'chapter_key': r['chapter_key'],
+              'title': r['title'],
+              'url': r['url'],
+              'idx': r['idx'],
+              'downloaded': 0,
+            },
+            conflictAlgorithm: ConflictAlgorithm.ignore);
+      }
+    });
+  }
+
+  /// 某個書源目前有幾本書（刪除書源前提示用）
+  Future<int> countBooksBySource(String sourceId) async {
+    final database = await db;
+    final rows = await database.rawQuery(
+        'SELECT COUNT(*) AS n FROM books WHERE source_id = ?', [sourceId]);
+    return (rows.first['n'] as int?) ?? 0;
+  }
+
+  /// 刪除某個書源的所有書與章節（含已下載全文）。
+  /// 用 transaction 包住，避免刪到一半中斷留下孤兒資料。
+  Future<int> deleteBooksBySource(String sourceId) async {
+    final database = await db;
+    final rows = await database.query('books',
+        columns: ['id'], where: 'source_id = ?', whereArgs: [sourceId]);
+    if (rows.isEmpty) return 0;
+    await database.transaction((txn) async {
+      for (final r in rows) {
+        final id = r['id'] as int;
+        await txn.delete('chapters', where: 'book_id = ?', whereArgs: [id]);
+        await txn.delete('books', where: 'id = ?', whereArgs: [id]);
+      }
+    });
+    return rows.length;
+  }
+
+  Future<void> updateBookFields(int id, Map<String, Object?> fields) async {
+    final database = await db;
+    await database.update('books', fields, where: 'id = ?', whereArgs: [id]);
+  }
+
+  Future<void> setReadingPosition(int id, int chapterIndex, double offset) async {
+    await updateBookFields(id, {
+      'last_chapter_index': chapterIndex,
+      'last_offset': offset,
+      'last_read_at': DateTime.now().millisecondsSinceEpoch,
+    });
+  }
+
+  /// 有新章節（背景檢查/書架掃描時累加，徽章用）
+  Future<void> addPendingNew(int id, int n) async {
+    final database = await db;
+    await database.rawUpdate(
+        'UPDATE books SET pending_new = pending_new + ? WHERE id = ?', [n, id]);
+  }
+
+  // ---------- 章節 ----------
+
+  /// 合併目錄（只新增缺少的章節，不動已下載內容），回傳新增數量
+  Future<int> mergeToc(int bookId, List<ChapterRef> chapters) async {
+    final database = await db;
+    final existing = <String>{};
+    final rows = await database.query('chapters',
+        columns: ['chapter_key'], where: 'book_id = ?', whereArgs: [bookId]);
+    for (final r in rows) {
+      existing.add(r['chapter_key'] as String);
+    }
+    final batch = database.batch();
+    var added = 0;
+    for (final c in chapters) {
+      if (existing.contains(c.key)) continue;
+      batch.insert('chapters', {
+        'book_id': bookId,
+        'chapter_key': c.key,
+        'title': c.title,
+        'url': c.url,
+        'idx': c.index,
+        'downloaded': 0,
+        'content': null,
+      });
+      added++;
+    }
+    await batch.commit(noResult: true);
+    return added;
+  }
+
+  Future<List<ChapterRef>> getChapters(int bookId) async {
+    final database = await db;
+    final rows = await database.query('chapters',
+        where: 'book_id = ?',
+        whereArgs: [bookId],
+        orderBy: 'idx ASC',
+        columns: ['id', 'chapter_key', 'title', 'url', 'idx', 'downloaded']);
+    return rows
+        .map((r) => ChapterRef(
+              key: r['chapter_key'] as String,
+              url: (r['url'] as String?) ?? '',
+              title: (r['title'] as String?) ?? '',
+              index: (r['idx'] as int?) ?? 0,
+              downloaded: (r['downloaded'] as int? ?? 0) == 1,
+            ))
+        .toList();
+  }
+
+  Future<int> downloadedCount(int bookId) async {
+    final database = await db;
+    final r = await database.rawQuery(
+        'SELECT COUNT(*) AS n FROM chapters WHERE book_id = ? AND downloaded = 1', [bookId]);
+    return (r.first['n'] as int?) ?? 0;
+  }
+
+  Future<void> saveChapterContent(
+      int bookId, String chapterKey, List<String> paragraphs) async {
+    final database = await db;
+    await database.update(
+      'chapters',
+      {'downloaded': 1, 'content': jsonEncode(paragraphs)},
+      where: 'book_id = ? AND chapter_key = ?',
+      whereArgs: [bookId, chapterKey],
+    );
+  }
+
+  /// 回傳 null 代表尚未下載
+  Future<List<String>?> getChapterContent(int bookId, String chapterKey) async {
+    final database = await db;
+    final rows = await database.query('chapters',
+        columns: ['content'],
+        where: 'book_id = ? AND chapter_key = ?',
+        whereArgs: [bookId, chapterKey],
+        limit: 1);
+    if (rows.isEmpty) return null;
+    final raw = rows.first['content'] as String?;
+    if (raw == null) return null;
+    try {
+      return (jsonDecode(raw) as List).cast<String>();
+    } catch (_) {
+      return null;
+    }
+  }
+}
