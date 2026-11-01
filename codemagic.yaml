@@ -74,6 +74,14 @@ workflows:
     environment:
       flutter: 3.47.7
       xcode: latest
+    # push 到 main 時自動建置（還需在 Codemagic 後台建立 webhook，見下方說明）
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: 'main'
+          include: true
+          source: true
     cache:
       cache_paths:
         - ~/.pub-cache
