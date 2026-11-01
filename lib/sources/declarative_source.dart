@@ -29,6 +29,9 @@ class DeclarativeSource implements NovelSource {
   String get userAgent => HttpService.desktopUa;
 
   @override
+  String get baseUrl => 'https://${def.hosts.isNotEmpty ? def.hosts.first : ''}';
+
+  @override
   List<RankingBoard> get boards => [
         for (var i = 0; i < def.boards.length; i++)
           RankingBoard(id: 'b$i', name: def.boards[i].name, url: def.boards[i].url),
@@ -280,7 +283,7 @@ class DeclarativeSource implements NovelSource {
       if (key == null) continue;
       final title = a.text.trim();
       if (title.isEmpty || title.length > 60 || !seen.add(key)) continue;
-      out.add(SearchResultItem(sourceId: id, bookKey: key, title: title));
+      out.add(SearchResultItem(sourceId: id, bookKey: abs, title: title));
     }
     return out;
   }
@@ -323,7 +326,7 @@ class DeclarativeSource implements NovelSource {
       if (key == null || !seen.add(key)) continue;
       out.add(SearchResultItem(
         sourceId: id,
-        bookKey: key,
+        bookKey: abs,
         title: a.text.trim(),
         coverUrl: it.querySelector('img')?.attributes['src'],
       ));

@@ -61,6 +61,9 @@ class SyncService extends ChangeNotifier {
   String lastResult = '';
   bool busy = false;
 
+  /// 上次合併時的「衝突／差異」說明（F7：讓使用者看見同步對進度做了什麼）
+  List<String> lastMergeNotes = [];
+
   Future<void> load() async {
     final sp = await SharedPreferences.getInstance();
     enabled = sp.getBool(_kEnabled) ?? false;
@@ -154,7 +157,7 @@ class SyncService extends ChangeNotifier {
     // 書源設定檔 / 自訂書源
     for (final d in p.sources.defs) {
       final def = SourceDef.fromJson(d);
-      if (def.validate() == null) await defStore.upsert(def);
+      await defStore.upsert(def); // 不過濾 validate()，保留所有定義
     }
     for (final r in p.sources.customRules) {
       await customStore.upsert(CustomRule.fromJson(r));
@@ -168,9 +171,9 @@ class SyncService extends ChangeNotifier {
       ..addAll(p.sources.names);
     await settings.saveSources();
 
-    // 目錄排序
-    for (final e in p.chapterOrder.entries) {
-      await settings.setChapterReversed(e.key, e.value);
+    // 目錄排序（批次寫入，避免逐筆觸發 notifyListeners）
+    if (p.chapterOrder.isNotEmpty) {
+      await settings.setChapterOrderBatch(p.chapterOrder);
     }
 
     // 閱讀器設定（可選）
@@ -193,6 +196,48 @@ class SyncService extends ChangeNotifier {
 
   // ===================== 同步流程 =====================
 
+  /// 比較本機與雲端對同一本書的狀態，產生人話說明（誰的進度被採用、誰刪了書）。
+  /// 合併規則本身不變（last_read_at 較新者勝），只是把結果攤在陽光下。
+  List<String> _mergeNotes(SyncPayload local, SyncPayload remote) {
+    final notes = <String>[];
+    for (final rb in remote.books) {
+      SyncBook? lb;
+      for (final b in local.books) {
+        if (b.key == rb.key) {
+          lb = b;
+          break;
+        }
+      }
+      final title = lb?.title ?? rb.title;
+      if (lb == null) {
+        if (!rb.isDeleted) notes.add('《$title》：從雲端加入');
+        continue;
+      }
+      if (rb.isDeleted && !lb.isDeleted) {
+        notes.add('《$title》：採用雲端的刪除（此裝置也會移除）');
+        continue;
+      }
+      if (!rb.isDeleted && lb.isDeleted) {
+        notes.add('《$title》：本機已刪除（雲端仍存在，合併後會保留刪除）');
+        continue;
+      }
+      final lRead = lb.lastReadAt ?? 0;
+      final rRead = rb.lastReadAt ?? 0;
+      final lIdx = lb.lastChapterIndex;
+      final rIdx = rb.lastChapterIndex;
+      if (lRead != rRead && lIdx != rIdx) {
+        final lTxt = lIdx >= 0 ? '第 ${lIdx + 1} 章' : '未開始';
+        final rTxt = rIdx >= 0 ? '第 ${rIdx + 1} 章' : '未開始';
+        if (rRead > lRead) {
+          notes.add('《$title》：採用雲端進度（$rTxt），本機原為 $lTxt');
+        } else {
+          notes.add('《$title》：保留本機進度（$lTxt），雲端為 $rTxt');
+        }
+      }
+    }
+    return notes;
+  }
+
   Future<Uint8List> exportBytes() async {
     final payload = await buildLocal();
     return SyncCrypto.encryptBytes(
@@ -201,21 +246,34 @@ class SyncService extends ChangeNotifier {
 
   /// 匯入一個同步檔（手動）：解密 → 合併 → 套用
   Future<String> importBytes(Uint8List bytes) async {
-    final plain = await SyncCrypto.decryptBytes(bytes, syncPassword);
-    final remote = SyncPayload.fromJson(
-        Map<String, Object?>.from(jsonDecode(utf8.decode(plain)) as Map));
-    final local = await buildLocal();
-    final merged = SyncPayload.merge(local, remote);
-    await apply(merged);
-    final stat = '匯入完成：${remote.books.length} 本書（合併後 ${merged.books.length} 本）';
-    lastResult = stat;
-    lastSyncAt = DateTime.now().millisecondsSinceEpoch;
+    if (busy) throw Exception('另一個同步操作正在進行中，請稍候');
+    busy = true;
+    lastResult = '匯入中…';
     notifyListeners();
-    return stat;
+    try {
+      final plain = await SyncCrypto.decryptBytes(bytes, syncPassword);
+      final remote = SyncPayload.fromJson(
+          Map<String, Object?>.from(jsonDecode(utf8.decode(plain)) as Map));
+      final local = await buildLocal();
+      lastMergeNotes = _mergeNotes(local, remote);
+      final merged = SyncPayload.merge(local, remote);
+      await apply(merged);
+      final stat = '匯入完成：${remote.books.length} 本書（合併後 ${merged.books.length} 本）';
+      lastResult = stat;
+      lastSyncAt = DateTime.now().millisecondsSinceEpoch;
+      return stat;
+    } catch (e) {
+      lastResult = '匯入失敗：$e';
+      rethrow;
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
   }
 
   /// 立即同步（WebDAV）：下載 → 解密 → 合併 → 套用 → 重新打包上傳
   Future<String> syncNow() async {
+    if (busy) throw Exception('另一個同步操作正在進行中，請稍候');
     final backend = buildBackend();
     if (backend == null) throw Exception('請先設定 WebDAV 網址');
     if (syncPassword.trim().isEmpty) throw Exception('請先設定同步密碼（用來加密同步檔）');
@@ -234,20 +292,21 @@ class SyncService extends ChangeNotifier {
         final remote = SyncPayload.fromJson(
             Map<String, Object?>.from(jsonDecode(utf8.decode(plain)) as Map));
         remoteBooks = remote.books.length;
+        lastMergeNotes = _mergeNotes(local, remote);
         merged = SyncPayload.merge(local, remote);
       }
 
       await apply(merged);
-      // 套用後重新打包（此時已包含合併結果）
-      final out = await buildLocal();
-      out.exportedAt = DateTime.now().millisecondsSinceEpoch;
+      // 套用後重新打包：以合併結果為準（不用 buildLocal 重建，
+      // 避免 syncChapters=false 時把雲端的章節清單覆蓋掉）
+      merged.exportedAt = DateTime.now().millisecondsSinceEpoch;
       final encrypted = await SyncCrypto.encryptBytes(
-          utf8.encode(jsonEncode(out.toJson())), syncPassword);
+          utf8.encode(jsonEncode(merged.toJson())), syncPassword);
       await backend.upload(encrypted);
 
       lastSyncAt = DateTime.now().millisecondsSinceEpoch;
       lastResult = '同步完成：本機 ${local.books.length} 本、雲端 $remoteBooks 本，'
-          '合併後 ${out.books.length} 本';
+          '合併後 ${merged.books.length} 本';
       final sp = await SharedPreferences.getInstance();
       await sp.setInt(_kLastAt, lastSyncAt);
       return lastResult;

@@ -36,6 +36,9 @@ class ShubaSource implements NovelSource {
   String get userAgent => HttpService.desktopUa;
 
   @override
+  String get baseUrl => base;
+
+  @override
   List<RankingBoard> get boards => [
         RankingBoard(id: 'hot', name: '點擊榜', url: '$base/novels/hot'),
         RankingBoard(id: 'full', name: '完本小說', url: '$base/novels/full'),

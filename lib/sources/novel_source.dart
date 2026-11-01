@@ -10,6 +10,9 @@ abstract class NovelSource {
   /// 此書源使用的 User-Agent
   String get userAgent;
 
+  /// 此書源的基底網址（含 scheme，例：https://twkan.com）
+  String get baseUrl;
+
   /// 搜尋書籍
   Future<List<SearchResultItem>> search(String keyword);
 

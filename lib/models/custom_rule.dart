@@ -84,6 +84,9 @@ class CustomRule {
     String? contentSel,
     String? nextSel,
     List<String>? extraHosts,
+    String? tocUrlSample,
+    String? tocTemplate,
+    String? idRegex,
   }) =>
       CustomRule(
         id: id,
@@ -94,5 +97,8 @@ class CustomRule {
         contentSel: contentSel ?? this.contentSel,
         nextSel: nextSel ?? this.nextSel,
         extraHosts: extraHosts ?? this.extraHosts,
+        tocUrlSample: tocUrlSample ?? this.tocUrlSample,
+        tocTemplate: tocTemplate ?? this.tocTemplate,
+        idRegex: idRegex ?? this.idRegex,
       );
 }

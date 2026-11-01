@@ -18,7 +18,7 @@ class AppDatabase {
     final dir = await getDatabasesPath();
     return openDatabase(
       p.join(dir, 'novel_reader.db'),
-      version: 3,
+      version: 4,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE books(
@@ -27,6 +27,7 @@ class AppDatabase {
             book_key TEXT NOT NULL,
             title TEXT NOT NULL,
             author TEXT, category TEXT, status TEXT, intro TEXT, cover_url TEXT,
+            folder TEXT, tags TEXT,
             total_chapters INTEGER DEFAULT 0,
             last_chapter_index INTEGER DEFAULT -1,
             last_offset REAL DEFAULT 0,
@@ -63,9 +64,23 @@ class AppDatabase {
           await db.execute('ALTER TABLE books ADD COLUMN deleted_at INTEGER');
           await db.execute('ALTER TABLE books ADD COLUMN rev TEXT');
         }
+        if (oldVersion < 4) {
+          // 書架分類：資料夾（書單）與標籤
+          await db.execute('ALTER TABLE books ADD COLUMN folder TEXT');
+          await db.execute('ALTER TABLE books ADD COLUMN tags TEXT');
+        }
       },
     );
   }
+
+  /// 書架排序（下推到 SQL，避免把整批書載進記憶體後再排序）
+  /// 0 最近閱讀 / 1 加入時間 / 2 書名 / 3 更新時間
+  static const Map<int, String> shelfOrderBy = {
+    0: 'COALESCE(last_read_at, added_at) DESC',
+    1: 'added_at DESC',
+    2: 'title ASC',
+    3: 'updated_at DESC',
+  };
 
   // ---------- 書籍 ----------
 
@@ -90,16 +105,21 @@ class AppDatabase {
     row.remove('last_offset');
     row.remove('last_read_at');
     row.remove('pending_new');
+    // 書單／標籤是使用者自己整理的，重新加入（或自動收藏）時不要清掉
+    row.remove('folder');
+    row.remove('tags');
+    row['deleted_at'] = null; // 復活墓碑（重新加入已刪除的書）
     await database.update('books', row, where: 'id = ?', whereArgs: [id]);
     return id;
   }
 
   /// 書架上的書（預設不含已刪除的墓碑）
-  Future<List<Book>> getBooks({bool includeDeleted = false}) async {
+  /// [sortMode] 對應 [shelfOrderBy]；未知值一律退回「加入時間」。
+  Future<List<Book>> getBooks({bool includeDeleted = false, int sortMode = 1}) async {
     final database = await db;
     final rows = await database.query('books',
         where: includeDeleted ? null : 'deleted_at IS NULL',
-        orderBy: 'added_at DESC');
+        orderBy: shelfOrderBy[sortMode] ?? shelfOrderBy[1]);
     return rows.map(Book.fromRow).toList();
   }
 
@@ -111,8 +131,10 @@ class AppDatabase {
 
   Future<Book?> findBook(String sourceId, String bookKey) async {
     final database = await db;
+    // 只找「活著」的書：被刪除（墓碑）的書不算在書架上，
+    // 這樣搜尋同一本書時才會顯示「加入書架」，重新加入會清除墓碑復活。
     final rows = await database.query('books',
-        where: 'source_id = ? AND book_key = ?',
+        where: 'source_id = ? AND book_key = ? AND deleted_at IS NULL',
         whereArgs: [sourceId, bookKey],
         limit: 1);
     return rows.isEmpty ? null : Book.fromRow(rows.first);
@@ -185,6 +207,7 @@ class AppDatabase {
   }
 
   /// 補上遠端有、本機沒有的章節（不含內文；已有的話保留本機下載內容）
+  /// 忽略已刪除（有墓碑）的書，避免同步復活被刪除書籍的章節
   Future<void> applySyncedChapters(List<Map<String, Object?>> rows) async {
     final database = await db;
     await database.transaction((txn) async {
@@ -197,7 +220,7 @@ class AppDatabase {
         if (bookId == null && !cache.containsKey(cacheKey)) {
           final found = await txn.query('books',
               columns: ['id'],
-              where: 'source_id = ? AND book_key = ?',
+              where: 'source_id = ? AND book_key = ? AND deleted_at IS NULL',
               whereArgs: [sid, bk],
               limit: 1);
           bookId = found.isEmpty ? null : found.first['id'] as int;
@@ -227,18 +250,21 @@ class AppDatabase {
     return (rows.first['n'] as int?) ?? 0;
   }
 
-  /// 刪除某個書源的所有書與章節（含已下載全文）。
-  /// 用 transaction 包住，避免刪到一半中斷留下孤兒資料。
+  /// 刪除某個書源的所有書與章節（寫入墓碑而非硬刪，讓同步能正確傳播刪除）。
   Future<int> deleteBooksBySource(String sourceId) async {
     final database = await db;
     final rows = await database.query('books',
         columns: ['id'], where: 'source_id = ?', whereArgs: [sourceId]);
     if (rows.isEmpty) return 0;
+    final now = DateTime.now().millisecondsSinceEpoch;
     await database.transaction((txn) async {
       for (final r in rows) {
         final id = r['id'] as int;
+        // 只刪除章節內容，書本寫入墓碑
         await txn.delete('chapters', where: 'book_id = ?', whereArgs: [id]);
-        await txn.delete('books', where: 'id = ?', whereArgs: [id]);
+        await txn.update('books',
+            {'deleted_at': now, 'updated_at': now, 'rev': ''},
+            where: 'id = ?', whereArgs: [id]);
       }
     });
     return rows.length;
@@ -247,6 +273,65 @@ class AppDatabase {
   Future<void> updateBookFields(int id, Map<String, Object?> fields) async {
     final database = await db;
     await database.update('books', fields, where: 'id = ?', whereArgs: [id]);
+  }
+
+  /// 設定書籍的資料夾（null / 空 = 未分類）
+  Future<void> setBookFolder(int id, String? folder) async {
+    final v = (folder == null || folder.trim().isEmpty) ? null : folder.trim();
+    await updateBookFields(id, {
+      'folder': v,
+      'updated_at': DateTime.now().millisecondsSinceEpoch,
+    });
+  }
+
+  /// 設定書籍的標籤
+  Future<void> setBookTags(int id, List<String> tags) async {
+    final clean = tags.map((t) => t.trim()).where((t) => t.isNotEmpty).toSet().toList();
+    await updateBookFields(id, {
+      'tags': clean.isEmpty ? null : jsonEncode(clean),
+      'updated_at': DateTime.now().millisecondsSinceEpoch,
+    });
+  }
+
+  /// 目前書架上用過的資料夾名稱（去重、已排序）
+  Future<List<String>> folders() async {
+    final database = await db;
+    final rows = await database.rawQuery(
+        "SELECT DISTINCT folder FROM books "
+        "WHERE deleted_at IS NULL AND folder IS NOT NULL AND folder <> '' "
+        "ORDER BY folder ASC");
+    return rows.map((r) => '${r['folder']}').toList();
+  }
+
+  /// 把一本書改綁到另一個書源／書本（原書源失效時用）。
+  /// 會清除舊章節（新書源要重新抓目錄）。目標位置已被其他書佔用時回傳 false。
+  Future<bool> relinkBook(int id, String newSourceId, String newBookKey) async {
+    final database = await db;
+    final clash = await database.query('books',
+        columns: ['id'],
+        where: 'source_id = ? AND book_key = ? AND id <> ?',
+        whereArgs: [newSourceId, newBookKey, id],
+        limit: 1);
+    if (clash.isNotEmpty) return false;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    await database.transaction((txn) async {
+      await txn.delete('chapters', where: 'book_id = ?', whereArgs: [id]);
+      await txn.update(
+          'books',
+          {
+            'source_id': newSourceId,
+            'book_key': newBookKey,
+            'total_chapters': 0,
+            'last_chapter_index': -1,
+            'last_offset': 0.0,
+            'pending_new': 0,
+            'deleted_at': null,
+            'updated_at': now,
+          },
+          where: 'id = ?',
+          whereArgs: [id]);
+    });
+    return true;
   }
 
   Future<void> setReadingPosition(int id, int chapterIndex, double offset) async {
@@ -287,7 +372,7 @@ class AppDatabase {
         'idx': c.index,
         'downloaded': 0,
         'content': null,
-      });
+      }, conflictAlgorithm: ConflictAlgorithm.ignore);
       added++;
     }
     await batch.commit(noResult: true);

@@ -33,6 +33,8 @@ class MissingSource implements NovelSource {
   @override
   String get userAgent => HttpService.desktopUa;
   @override
+  String get baseUrl => 'https://';
+  @override
   List<RankingBoard> get boards => const [];
   @override
   Future<List<SearchResultItem>> search(String keyword) async => _gone();
@@ -68,6 +70,8 @@ class RenamedSource implements NovelSource {
       (customName == null || customName!.trim().isEmpty) ? inner.name : customName!;
   @override
   String get userAgent => inner.userAgent;
+  @override
+  String get baseUrl => inner.baseUrl;
   @override
   List<RankingBoard> get boards => inner.boards;
   @override
@@ -152,6 +156,20 @@ class SourceRegistry {
   }
 
   bool isCustomId(String id) => id.startsWith('custom:');
+
+  /// 目前可辨識的所有網站主機（給「貼網址」失敗時的動態提示，
+  /// 不再寫死站名清單，新增書源後提示會自動跟上）
+  List<String> supportedHosts() {
+    final hosts = <String>{};
+    for (final s in [...builtinAll, ...importedAll, ...custom]) {
+      try {
+        final h = Uri.parse(s.baseUrl).host;
+        if (h.isNotEmpty) hosts.add(h);
+      } catch (_) {}
+    }
+    final list = hosts.toList()..sort();
+    return list;
+  }
 
   /// 從任意網址判斷書源與書籍（支援 www / m / book / txt 各種路徑）
   UrlMatch? matchUrl(String input) {

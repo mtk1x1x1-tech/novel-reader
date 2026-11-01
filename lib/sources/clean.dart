@@ -7,7 +7,8 @@ List<String> cleanParagraphs(String innerHtml) {
       .replaceAll(RegExp(r'<script[\s\S]*?</script>', caseSensitive: false), '')
       .replaceAll(RegExp(r'<style[\s\S]*?</style>', caseSensitive: false), '');
 
-  final parts = s.split(RegExp(r'<br\s*/?\s*>', caseSensitive: false));
+  // 分段：<br>、</p>、</div>（常見三種）
+  final parts = s.split(RegExp(r'<br\s*/?\s*>|</p>|</div>', caseSensitive: false));
   final out = <String>[];
   for (final part in parts) {
     if (part.trim().isEmpty) continue;

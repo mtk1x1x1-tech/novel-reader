@@ -23,34 +23,38 @@ class SourceManagerPage extends StatelessWidget {
       BuildContext context, String id, String currentName) async {
     final ctrl = TextEditingController(text: currentName);
     final settings = context.read<SettingsService>();
-    final name = await showDialog<String>(
-      context: context,
-      builder: (c) => AlertDialog(
-        title: const Text('修改顯示名稱'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('留空白 = 還原預設名稱'),
-            const SizedBox(height: 8),
-            TextField(
-              controller: ctrl,
-              autofocus: true,
-              decoration: const InputDecoration(border: OutlineInputBorder()),
+    try {
+      final name = await showDialog<String>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: const Text('修改顯示名稱'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('留空白 = 還原預設名稱'),
+              const SizedBox(height: 8),
+              TextField(
+                controller: ctrl,
+                autofocus: true,
+                decoration: const InputDecoration(border: OutlineInputBorder()),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(c), child: const Text('取消')),
+            FilledButton(
+              onPressed: () => Navigator.pop(c, ctrl.text),
+              child: const Text('儲存'),
             ),
           ],
         ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(c), child: const Text('取消')),
-          FilledButton(
-            onPressed: () => Navigator.pop(c, ctrl.text),
-            child: const Text('儲存'),
-          ),
-        ],
-      ),
-    );
-    if (name != null) await settings.setSourceName(id, name);
+      );
+      if (name != null) await settings.setSourceName(id, name);
+    } finally {
+      ctrl.dispose();
+    }
   }
 
   Future<void> _hide(BuildContext context, String id, String name) async {

@@ -1,9 +1,12 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
 import '../app_info.dart';
+import '../l10n/strings.dart';
 import '../services/background_checker.dart';
 import '../services/http_service.dart';
 import '../services/settings.dart';
@@ -98,48 +101,57 @@ class _SettingsPageState extends State<SettingsPage> {
       appBar: AppBar(title: const Text('設定')),
       body: ListView(
         children: [
-          const _SectionHeader('更新通知'),
-          SwitchListTile(
-            secondary: const Icon(Icons.notifications_active_outlined),
-            title: const Text('背景檢查更新'),
-            subtitle: const Text('App 關閉時定期檢查書架書籍的新章節並通知（僅 Android）'),
-            value: settings.bgUpdateCheck,
-            onChanged: (v) => _onBgToggle(v, settings),
-          ),
-          if (settings.bgUpdateCheck)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-              child: Row(
-                children: [
-                  const Text('檢查頻率：'),
-                  const Spacer(),
-                  SegmentedButton<int>(
-                    segments: const [
-                      ButtonSegment(value: 1, label: Text('1小時')),
-                      ButtonSegment(value: 6, label: Text('6小時')),
-                      ButtonSegment(value: 24, label: Text('每天')),
-                    ],
-                    selected: {settings.bgCheckHours},
-                    onSelectionChanged: (v) => _onHoursChange(v.first, settings),
-                    showSelectedIcon: false,
-                  ),
-                ],
-              ),
+          if (!Platform.isIOS) ...[
+            const _SectionHeader('更新通知'),
+            SwitchListTile(
+              secondary: const Icon(Icons.notifications_active_outlined),
+              title: const Text('背景檢查更新'),
+              subtitle: const Text('App 關閉時定期檢查書架書籍的新章節並通知（僅 Android）'),
+              value: settings.bgUpdateCheck,
+              onChanged: (v) => _onBgToggle(v, settings),
             ),
-          if (settings.bgUpdateCheck && !_permissionGranted)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
-              child: Text(
-                '⚠ 目前沒有通知權限，通知不會顯示',
-                style: TextStyle(color: Theme.of(context).colorScheme.error),
+            if (settings.bgUpdateCheck)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: Row(
+                  children: [
+                    const Text('檢查頻率：'),
+                    const Spacer(),
+                    SegmentedButton<int>(
+                      segments: const [
+                        ButtonSegment(value: 1, label: Text('1小時')),
+                        ButtonSegment(value: 6, label: Text('6小時')),
+                        ButtonSegment(value: 24, label: Text('每天')),
+                      ],
+                      selected: {settings.bgCheckHours},
+                      onSelectionChanged: (v) => _onHoursChange(v.first, settings),
+                      showSelectedIcon: false,
+                    ),
+                  ],
+                ),
               ),
-            ),
+            if (settings.bgUpdateCheck && !_permissionGranted)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+                child: Text(
+                  '⚠ 目前沒有通知權限，通知不會顯示',
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ),
+          ],
           SwitchListTile(
             secondary: const Icon(Icons.download_for_offline_outlined),
             title: const Text('自動下載新章節'),
             subtitle: const Text('檢查到新章節時，有下載紀錄的書自動補抓'),
             value: settings.autoDownloadNew,
             onChanged: (v) => settings.setAutoDownloadNew(v),
+          ),
+          SwitchListTile(
+            secondary: const Icon(Icons.wifi),
+            title: const Text(S.wifiOnlyTitle),
+            subtitle: const Text(S.wifiOnlySubtitle),
+            value: settings.wifiOnlyDownload,
+            onChanged: (v) => settings.setWifiOnlyDownload(v),
           ),
           const Divider(),
           const _SectionHeader('閱讀體驗'),

@@ -20,6 +20,9 @@ class TwkanSource implements NovelSource {
   String get userAgent => HttpService.desktopUa;
 
   @override
+  String get baseUrl => base;
+
+  @override
   Future<List<SearchResultItem>> search(String keyword) async {
     final html = await _http.postForm(
       '$base/search',

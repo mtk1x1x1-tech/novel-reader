@@ -16,6 +16,9 @@ class SettingsService extends ChangeNotifier {
   // 閱讀體驗
   bool keepScreenOn = true; // 閱讀時保持螢幕亮著
 
+  // 僅 Wi-Fi 下載（行動數據時暫停批次下載，避免吃流量）
+  bool wifiOnlyDownload = false;
+
   // 書架排序：0 最近閱讀 1 加入時間 2 書名 3 更新時間
   int shelfSortIndex = 0;
 
@@ -83,12 +86,17 @@ class SettingsService extends ChangeNotifier {
     bgUpdateCheck = sp.getBool('bg_update_check') ?? bgUpdateCheck;
     bgCheckHours = sp.getInt('bg_check_hours') ?? bgCheckHours;
     keepScreenOn = sp.getBool('keep_screen_on') ?? keepScreenOn;
+    wifiOnlyDownload = sp.getBool('wifi_only_download') ?? wifiOnlyDownload;
     shelfSortIndex = sp.getInt('shelf_sort_index') ?? shelfSortIndex;
     final orderJson = sp.getString('chapter_order');
     if (orderJson != null) {
-      final m = jsonDecode(orderJson);
-      if (m is Map) {
-        chapterOrder = m.map((k, v) => MapEntry('$k', v == true));
+      try {
+        final m = jsonDecode(orderJson);
+        if (m is Map) {
+          chapterOrder = m.map((k, v) => MapEntry('$k', v == true));
+        }
+      } catch (_) {
+        // 忽略損壞的 chapter_order，使用預設值
       }
     }
     ttsVoiceName = sp.getString('tts_voice_name');
@@ -139,12 +147,27 @@ class SettingsService extends ChangeNotifier {
     await sp.setBool('keep_screen_on', v);
   }
 
+  Future<void> setWifiOnlyDownload(bool v) async {
+    wifiOnlyDownload = v;
+    notifyListeners();
+    final sp = await SharedPreferences.getInstance();
+    await sp.setBool('wifi_only_download', v);
+  }
+
   /// 讀取某本書的章節目錄排序（true = 倒序）
   bool chapterReversedFor(String key) => chapterOrder[key] ?? false;
 
   /// 記住某本書的章節目錄排序（只影響那一本）
   Future<void> setChapterReversed(String key, bool v) async {
     chapterOrder[key] = v;
+    notifyListeners();
+    final sp = await SharedPreferences.getInstance();
+    await sp.setString('chapter_order', jsonEncode(chapterOrder));
+  }
+
+  /// 批次設定多本書的章節目錄排序（只觸發一次 notifyListeners + 一次寫入）
+  Future<void> setChapterOrderBatch(Map<String, bool> map) async {
+    chapterOrder.addAll(map);
     notifyListeners();
     final sp = await SharedPreferences.getInstance();
     await sp.setString('chapter_order', jsonEncode(chapterOrder));

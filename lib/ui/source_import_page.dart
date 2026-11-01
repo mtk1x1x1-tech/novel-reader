@@ -59,6 +59,7 @@ class _SourceImportPageState extends State<SourceImportPage> {
         text = await guarded(context, () => fetchAny(raw, http));
       }
       final pack = SourcePack.parse(jsonDecode(text));
+      if (!mounted) return;
       setState(() {
         _pack = pack;
         _log = '測試 ${pack.sources.length} 個書源…';
@@ -68,6 +69,7 @@ class _SourceImportPageState extends State<SourceImportPage> {
         if (!mounted) return;
         setState(() => _log = '測試「${def.name}」…');
         final errs = await _testDef(def, http);
+        if (!mounted) return;
         _testErrors[def.id] = errs;
       }
     } catch (e) {

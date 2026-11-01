@@ -85,7 +85,7 @@ void main() {
     expect(m.chapters.length, 2);
   });
 
-  test('書源隱藏清單以較新快照為準（可復原）', () {
+  test('書源隱藏清單取聯集（兩邊都隱藏才會隱藏，較安全）', () {
     final a = SyncPayload(
       deviceId: 'a', deviceName: 'a', exportedAt: 100,
       sources: const SyncSources(disabled: ['zhswx']),
@@ -94,7 +94,7 @@ void main() {
       deviceId: 'b', deviceName: 'b', exportedAt: 200,
       sources: const SyncSources(disabled: []),
     );
-    expect(SyncPayload.merge(a, b).sources.disabled, isEmpty);
+    expect(SyncPayload.merge(a, b).sources.disabled, ['zhswx']);
   });
 
   test('同步檔可加密後解密還原', () async {

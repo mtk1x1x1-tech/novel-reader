@@ -79,6 +79,10 @@ class _BookDetailPageState extends State<BookDetailPage> {
 
   NovelSource get _source => _registry.byId(_book!.sourceId);
 
+  /// 這本書的書源是否已失效（被刪除／不存在）
+  bool _isSourceMissing(Book? b) =>
+      b != null && _registry.byId(b.sourceId) is MissingSource;
+
   Future<void> _load() async {
     setState(() { _loading = true; _error = null; });
     try {
@@ -321,7 +325,12 @@ class _BookDetailPageState extends State<BookDetailPage> {
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _error != null
-              ? _ErrorView(message: _error!, onRetry: _load)
+              ? _ErrorView(
+                  message: _error!,
+                  onRetry: _load,
+                  // 書源失效導致載入失敗時，提供重新綁定的出口
+                  onRelink: _isSourceMissing(book) ? _relinkFlow : null,
+                )
               : _buildBody(context, book!),
     );
   }
@@ -501,6 +510,11 @@ class _BookDetailPageState extends State<BookDetailPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // 書源失效警示（B5：書源被刪除／不存在時給明確出路）
+          if (_isSourceMissing(book)) ...[
+            _SourceMissingCard(onRelink: _relinkFlow),
+            const SizedBox(height: 12),
+          ],
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -568,7 +582,7 @@ class _BookDetailPageState extends State<BookDetailPage> {
               ),
             ],
           ),
-          if (_inShelf) _DownloadProgressCard(bookId: book.id!),
+          if (_inShelf) _DownloadProgressCard(bookId: book.id!, onSolveCf: _solveCf),
           const SizedBox(height: 12),
           // 第一區：書籤 + 快速選取（上次閱讀的前／後各一章）
           _buildBookmarkSection(context, book),
@@ -605,12 +619,142 @@ class _BookDetailPageState extends State<BookDetailPage> {
       ),
     );
   }
+
+  Future<void> _solveCf(BuildContext context, DownloadManager downloads) async {
+    final http = context.read<HttpService>();
+    final ok = await CfSolver.solve(
+      context,
+      http,
+      url: _book?.sourceId != null ? _source.baseUrl : 'https://twkan.com/',
+    );
+    if (ok && _book != null) downloads.resume(_book!.id!);
+  }
+
+  /// 書源失效 → 重新綁定到其他書源（B5）
+  Future<void> _relinkFlow() async {
+    final b = _book;
+    if (b == null || b.id == null || _busy) return;
+    final ctrl = TextEditingController();
+    try {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: const Text('重新綁定書源'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                    '這本書原本的書源已失效（被刪除或不存在）。\n\n'
+                    '已下載的章節仍可閱讀。\n'
+                    '貼上這本書在「其他書源」的網址，即可重新綁定、繼續追新章。\n'
+                    '（舊的目錄與閱讀進度會重置）',
+                    style: TextStyle(fontSize: 13)),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: ctrl,
+                  autofocus: true,
+                  decoration: const InputDecoration(
+                    hintText: '貼上書籍頁網址，例：https://…/book/123.html',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(c, false), child: const Text('取消')),
+            FilledButton(
+                onPressed: () => Navigator.pop(c, true),
+                child: const Text('重新綁定')),
+          ],
+        ),
+      );
+      if (ok != true || !mounted) return;
+      final input = ctrl.text.trim();
+      final match = input.isEmpty ? null : _registry.matchUrl(input);
+      if (match == null) {
+        final hosts = _registry.supportedHosts();
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(hosts.isEmpty
+                ? '無法辨識這個網址'
+                : '無法辨識這個網址。目前支援：${hosts.join('、')}')));
+        return;
+      }
+      if (match.source.id == b.sourceId && match.bookKey == b.bookKey) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('這是原本（失效）書源的網址，請改貼其他書源的')));
+        return;
+      }
+      setState(() => _busy = true);
+      final done = await _library.relink(b.id!, match.source.id, match.bookKey);
+      if (!mounted) return;
+      if (!done) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('這本書已經在書架上了（同一個書源不能重複）')));
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('已重新綁定到「${match.source.name}」，重新載入目錄中…')));
+      await _load();
+    } finally {
+      ctrl.dispose();
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+}
+
+/// 書源失效警示卡（放在書籍詳情頁最上方）
+class _SourceMissingCard extends StatelessWidget {
+  final Future<void> Function() onRelink;
+  const _SourceMissingCard({required this.onRelink});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Card(
+      color: theme.colorScheme.errorContainer,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(children: [
+              Icon(Icons.warning_amber_rounded,
+                  size: 20, color: theme.colorScheme.onErrorContainer),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text('書源已失效，無法檢查更新或下載新章',
+                    style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        color: theme.colorScheme.onErrorContainer)),
+              ),
+            ]),
+            const SizedBox(height: 6),
+            Text('已下載的章節仍可閱讀。要繼續追更新的話，可以重新綁定到其他書源。',
+                style: TextStyle(
+                    fontSize: 12, color: theme.colorScheme.onErrorContainer)),
+            const SizedBox(height: 10),
+            FilledButton.icon(
+              onPressed: onRelink,
+              icon: const Icon(Icons.link, size: 18),
+              label: const Text('重新綁定到其他書源'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 /// 即時下載進度（用 record selector 精準重建）
 class _DownloadProgressCard extends StatelessWidget {
   final int bookId;
-  const _DownloadProgressCard({required this.bookId});
+  final Future<void> Function(BuildContext, DownloadManager) onSolveCf;
+  const _DownloadProgressCard({required this.bookId, required this.onSolveCf});
 
   @override
   Widget build(BuildContext context) {
@@ -641,7 +785,7 @@ class _DownloadProgressCard extends StatelessWidget {
                 )
               else if (st.cfBlocked)
                 FilledButton.tonal(
-                  onPressed: () => _solveCf(context, downloads),
+                  onPressed: () => onSolveCf(context, downloads),
                   child: const Text('重新驗證'),
                 )
               else if (st.paused || st.failed > 0)
@@ -668,22 +812,13 @@ class _DownloadProgressCard extends StatelessWidget {
       ),
     );
   }
-
-  Future<void> _solveCf(BuildContext context, DownloadManager downloads) async {
-    final http = context.read<HttpService>();
-    final ok = await CfSolver.solve(
-      context,
-      http,
-      url: 'https://twkan.com/',
-    );
-    if (ok) downloads.resume(bookId);
-  }
 }
 
 class _ErrorView extends StatelessWidget {
   final String message;
   final VoidCallback onRetry;
-  const _ErrorView({required this.message, required this.onRetry});
+  final Future<void> Function()? onRelink;
+  const _ErrorView({required this.message, required this.onRetry, this.onRelink});
 
   @override
   Widget build(BuildContext context) {
@@ -696,6 +831,14 @@ class _ErrorView extends StatelessWidget {
             Text(message, textAlign: TextAlign.center),
             const SizedBox(height: 16),
             FilledButton(onPressed: onRetry, child: const Text('重試')),
+            if (onRelink != null) ...[
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: onRelink,
+                icon: const Icon(Icons.link, size: 18),
+                label: const Text('重新綁定到其他書源'),
+              ),
+            ],
           ],
         ),
       ),

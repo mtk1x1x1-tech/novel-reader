@@ -20,6 +20,9 @@ class ZhswxSource implements NovelSource {
   @override
   String get userAgent => HttpService.desktopUa;
 
+  @override
+  String get baseUrl => base;
+
   /// 解析「列表表格」頁（搜尋結果 / 分類 / 全本 / 更新列表 共用版型）
   List<SearchResultItem> _parseListRows(dom.Document doc) {
     final items = <SearchResultItem>[];

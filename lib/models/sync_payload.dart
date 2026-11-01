@@ -11,6 +11,8 @@ class SyncBook {
   String? status;
   String? intro;
   String? coverUrl;
+  String? folder;
+  String? tags;
   int totalChapters;
   int lastChapterIndex;
   double lastOffset;
@@ -30,6 +32,8 @@ class SyncBook {
     this.status,
     this.intro,
     this.coverUrl,
+    this.folder,
+    this.tags,
     this.totalChapters = 0,
     this.lastChapterIndex = -1,
     this.lastOffset = 0,
@@ -53,6 +57,8 @@ class SyncBook {
         status: r['status'] as String?,
         intro: r['intro'] as String?,
         coverUrl: r['cover_url'] as String?,
+        folder: r['folder'] as String?,
+        tags: r['tags'] as String?,
         totalChapters: _i(r['total_chapters']) ?? 0,
         lastChapterIndex: _i(r['last_chapter_index']) ?? -1,
         lastOffset: _d(r['last_offset']),
@@ -73,6 +79,8 @@ class SyncBook {
         'status': status,
         'intro': intro,
         'cover_url': coverUrl,
+        'folder': folder,
+        'tags': tags,
         'total_chapters': totalChapters,
         'last_chapter_index': lastChapterIndex,
         'last_offset': lastOffset,
@@ -297,6 +305,9 @@ class SyncPayload {
     }
 
     // ---- 設定 ----
+    final disabled = {...older.sources.disabled, ...newer.sources.disabled};
+    final names = {...older.sources.names, ...newer.sources.names};
+    final settings = {...older.settings, ...newer.settings};
     final chapterOrder = {...older.chapterOrder, ...newer.chapterOrder};
 
     return SyncPayload(
@@ -308,10 +319,10 @@ class SyncPayload {
       sources: SyncSources(
         defs: defs.values.toList(),
         customRules: rules.values.toList(),
-        disabled: newer.sources.disabled,
-        names: newer.sources.names,
+        disabled: disabled.toList(),
+        names: names,
       ),
-      settings: newer.settings,
+      settings: settings,
       chapterOrder: chapterOrder,
     );
   }
@@ -326,25 +337,46 @@ class SyncPayload {
       if (xT >= yT && xDel != null) return x;
       if (yT > xT && yDel != null) return y;
     }
-    // 資訊以 updated_at 較新者為底
+    // 資訊以 updated_at 較新者為底（建立副本避免突變）
     final base = x.stamp >= y.stamp ? x : y;
     final other = identical(base, x) ? y : x;
+    final result = SyncBook(
+      sourceId: base.sourceId,
+      bookKey: base.bookKey,
+      title: base.title,
+      author: base.author,
+      category: base.category,
+      status: base.status,
+      intro: base.intro,
+      coverUrl: base.coverUrl,
+      folder: base.folder ?? other.folder,
+      tags: base.tags ?? other.tags,
+      totalChapters: base.totalChapters,
+      lastChapterIndex: base.lastChapterIndex,
+      lastOffset: base.lastOffset,
+      lastReadAt: base.lastReadAt,
+      pendingNew: base.pendingNew,
+      addedAt: base.addedAt,
+      updatedAt: base.updatedAt,
+      deletedAt: base.deletedAt,
+      rev: base.rev,
+    );
     // 閱讀進度：誰最近在讀就聽誰的
     final bx = x.lastReadAt ?? 0;
     final by = y.lastReadAt ?? 0;
     if (bx != by) {
       final reader = bx > by ? x : y;
-      base.lastChapterIndex = reader.lastChapterIndex;
-      base.lastOffset = reader.lastOffset;
-      base.lastReadAt = reader.lastReadAt;
-      base.pendingNew = reader.pendingNew;
+      result.lastChapterIndex = reader.lastChapterIndex;
+      result.lastOffset = reader.lastOffset;
+      result.lastReadAt = reader.lastReadAt;
+      result.pendingNew = reader.pendingNew;
     } else {
-      base.pendingNew = x.pendingNew < y.pendingNew ? x.pendingNew : y.pendingNew;
+      result.pendingNew = x.pendingNew < y.pendingNew ? x.pendingNew : y.pendingNew;
     }
-    base.addedAt ??= other.addedAt;
-    if (base.totalChapters < other.totalChapters && other.deletedAt == null) {
-      base.totalChapters = other.totalChapters;
+    result.addedAt ??= other.addedAt;
+    if (result.totalChapters < other.totalChapters && other.deletedAt == null) {
+      result.totalChapters = other.totalChapters;
     }
-    return base;
+    return result;
   }
 }

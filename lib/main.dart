@@ -40,6 +40,9 @@ void main() async {
   final defStore = SourceDefStore();
   await defStore.load();
 
+  final db = AppDatabase();
+  final registry = SourceRegistry(http, customStore, defStore, settings);
+
   if (Platform.isAndroid) {
     await Workmanager().initialize(callbackDispatcher);
     await BackgroundChecker.initNotifications();
@@ -54,6 +57,8 @@ void main() async {
     settings: settings,
     customStore: customStore,
     defStore: defStore,
+    db: db,
+    registry: registry,
   ));
 }
 
@@ -76,19 +81,20 @@ class NovelReaderApp extends StatelessWidget {
   final SettingsService settings;
   final CustomSourceStore customStore;
   final SourceDefStore defStore;
+  final AppDatabase db;
+  final SourceRegistry registry;
   const NovelReaderApp({
     super.key,
     required this.http,
     required this.settings,
     required this.customStore,
     required this.defStore,
+    required this.db,
+    required this.registry,
   });
 
   @override
   Widget build(BuildContext context) {
-    final db = AppDatabase();
-    final registry = SourceRegistry(http, customStore, defStore, settings);
-
     return MultiProvider(
       providers: [
         Provider<HttpService>.value(value: http),
@@ -106,10 +112,10 @@ class NovelReaderApp extends StatelessWidget {
         ),
         ChangeNotifierProvider<SettingsService>.value(value: settings),
         ChangeNotifierProvider<LibraryService>(
-          create: (_) => LibraryService(db)..load(),
+          create: (_) => LibraryService(db, settings)..load(),
         ),
         ChangeNotifierProvider<DownloadManager>(
-          create: (_) => DownloadManager(db, registry),
+          create: (_) => DownloadManager(db, registry, settings),
         ),
       ],
       child: MaterialApp(
@@ -165,13 +171,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: IndexedStack(
-        index: _tab,
-        children: [
-          const BookshelfPage(),
-          SearchPage(active: _tab == 1),
-          const DownloadsPage(),
-        ],
+      body: SafeArea(
+        bottom: false,
+        child: IndexedStack(
+          index: _tab,
+          children: [
+            const BookshelfPage(),
+            SearchPage(active: _tab == 1),
+            const DownloadsPage(),
+          ],
+        ),
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _tab,

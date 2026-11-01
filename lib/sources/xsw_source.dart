@@ -22,6 +22,9 @@ class XswSource implements NovelSource {
   String get userAgent => HttpService.mobileUa;
 
   @override
+  String get baseUrl => base;
+
+  @override
   Future<List<SearchResultItem>> search(String keyword) async {
     final html = await _http.postForm(
       '$base/modules/article/wap_search.php',
@@ -274,9 +277,16 @@ class XswSource implements NovelSource {
     final doc = html_parser.parse(html);
     final title = (doc.querySelector('#nr_title')?.text ?? '').trim();
     final buf = StringBuffer();
-    for (var i = 1; i <= 9; i++) {
+    // 這站有時 > 9 區塊（廣告插入導致 id 連續但會空缺），改為「連續找不到 3 個就停」
+    var consecutiveMissing = 0;
+    for (var i = 1; ; i++) {
       final el = doc.querySelector('#nr$i');
-      if (el == null) break;
+      if (el == null) {
+        consecutiveMissing++;
+        if (consecutiveMissing >= 3) break;
+        continue;
+      }
+      consecutiveMissing = 0;
       buf.writeln(el.innerHtml);
     }
     if (buf.isEmpty) {

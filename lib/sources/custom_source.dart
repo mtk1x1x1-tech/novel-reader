@@ -27,6 +27,9 @@ class CustomSource implements NovelSource {
   String get userAgent => HttpService.desktopUa;
 
   @override
+  String get baseUrl => 'https://${rule.host}';
+
+  @override
   List<RankingBoard> get boards => const [];
 
   /// 自訂書源不支援站內搜尋（沒有規則可以描述搜尋結果頁）
@@ -115,7 +118,14 @@ class CustomSource implements NovelSource {
       var pages = 0;
       var addedBefore = out.length;
       while (pageUrl.isNotEmpty && tried.add(pageUrl) && pages++ < 30) {
-        final doc = parseHtml(await _fetch(pageUrl));
+        String html;
+        try {
+          html = await _fetch(pageUrl);
+        } catch (e) {
+          // 單頁失敗：記錄錯誤但繼續嘗試下一個後備方案
+          break;
+        }
+        final doc = parseHtml(html);
         for (final l
             in collectChapterLinks(doc, rule.linkSel, pageUrl, allowHost: allowsHost)) {
           if (seen.add(l.url)) out.add(l);
@@ -138,9 +148,13 @@ class CustomSource implements NovelSource {
     }
 
     final start = tocUrlFor(bookKey);
-    await crawl(start);
+    try {
+      await crawl(start);
+    } catch (_) {}
     if (out.length < 3 && start != bookKey) {
-      await crawl(bookKey);
+      try {
+        await crawl(bookKey);
+      } catch (_) {}
     }
     if (out.length < 3) {
       // 最後手段：在書本頁找「目錄／章節列表」連結再抓一次

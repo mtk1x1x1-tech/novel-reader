@@ -4,16 +4,24 @@ import 'package:flutter/foundation.dart';
 
 import '../models/models.dart';
 import 'db.dart';
+import 'settings.dart';
 
 /// 書架服務：管理已收藏的書、閱讀進度
 class LibraryService extends ChangeNotifier {
   final AppDatabase _db;
+  final SettingsService? _settings;
   List<Book> books = [];
+
+  /// 目前書架排序（0 最近閱讀 / 1 加入時間 / 2 書名 / 3 更新時間）
+  int sortMode = 0;
+
+  /// 目前書架上用過的資料夾（書單）名稱
+  List<String> folders = [];
 
   /// 有新章節的書：bookId -> 新章數（書架紅點徽章，從 books[].pendingNew 對映）
   final Map<int, int> updateBadges = {};
 
-  LibraryService(this._db);
+  LibraryService(this._db, [this._settings]);
 
   /// 從 DB 書籍資料同步徽章
   void _syncBadges() {
@@ -23,8 +31,15 @@ class LibraryService extends ChangeNotifier {
     }
   }
 
-  Future<void> load() async {
-    books = await _db.getBooks();
+  Future<void> load({int? sortMode}) async {
+    if (sortMode != null) {
+      this.sortMode = sortMode;
+    } else {
+      this.sortMode = _settings?.shelfSortIndex ?? this.sortMode;
+    }
+    // 排序下推到 SQL（不再把整批書載進記憶體後才排）
+    books = await _db.getBooks(sortMode: this.sortMode);
+    folders = await _db.folders();
     _syncBadges();
     notifyListeners();
   }
@@ -107,6 +122,34 @@ class LibraryService extends ChangeNotifier {
 
   /// 通知書架更新閱讀進度顯示（離開閱讀器時呼叫）
   void notifyUI() => notifyListeners();
+
+  /// 設定資料夾（書單）
+  Future<void> setFolder(int bookId, String? folder) async {
+    await _db.setBookFolder(bookId, folder);
+    final i = books.indexWhere((b) => b.id == bookId);
+    if (i >= 0) {
+      books[i].folder = (folder == null || folder.trim().isEmpty) ? null : folder.trim();
+    }
+    folders = await _db.folders();
+    notifyListeners();
+  }
+
+  /// 設定標籤
+  Future<void> setTags(int bookId, List<String> tags) async {
+    await _db.setBookTags(bookId, tags);
+    final clean =
+        tags.map((t) => t.trim()).where((t) => t.isNotEmpty).toSet().toList();
+    final i = books.indexWhere((b) => b.id == bookId);
+    if (i >= 0) books[i].tags = clean;
+    notifyListeners();
+  }
+
+  /// 重新綁定到其他書源（原書源失效時）。回傳 false 表示目標已被佔用。
+  Future<bool> relink(int bookId, String newSourceId, String newBookKey) async {
+    final ok = await _db.relinkBook(bookId, newSourceId, newBookKey);
+    if (ok) await load();
+    return ok;
+  }
 
   Future<void> removeBook(int bookId) async {
     await _db.deleteBook(bookId);

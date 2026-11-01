@@ -1,6 +1,8 @@
 /// 資料模型：書籍、章節、搜尋結果、下載狀態
 library;
 
+import 'dart:convert';
+
 /// 一本書（書架上的單位）
 class Book {
   final String sourceId; // 書源 id：twkan / xsw
@@ -13,6 +15,12 @@ class Book {
   String? status; // 連載中 / 完本 ...
   String? intro;
   String? coverUrl;
+
+  /// 資料夾（書單）名稱；null / 空 = 未分類
+  String? folder;
+
+  /// 標籤（可多個）
+  List<String> tags;
 
   int totalChapters; // 目錄快取的章節數
   int lastChapterIndex; // 上次閱讀章節（-1 = 沒讀過）
@@ -33,6 +41,8 @@ class Book {
     this.status,
     this.intro,
     this.coverUrl,
+    this.folder,
+    this.tags = const [],
     this.totalChapters = 0,
     this.lastChapterIndex = -1,
     this.lastOffset = 0,
@@ -51,6 +61,8 @@ class Book {
         'status': status,
         'intro': intro,
         'cover_url': coverUrl,
+        'folder': (folder == null || folder!.trim().isEmpty) ? null : folder!.trim(),
+        'tags': tags.isEmpty ? null : jsonEncode(tags),
         'total_chapters': totalChapters,
         'last_chapter_index': lastChapterIndex,
         'last_offset': lastOffset,
@@ -59,6 +71,17 @@ class Book {
         'added_at': addedAt,
         'updated_at': updatedAt,
       };
+
+  static List<String> _tags(Object? raw) {
+    if (raw is! String || raw.isEmpty) return const [];
+    try {
+      final v = jsonDecode(raw);
+      if (v is List) return v.map((e) => '$e').where((e) => e.isNotEmpty).toList();
+    } catch (_) {
+      // 舊資料或損壞值 → 當作沒有標籤
+    }
+    return const [];
+  }
 
   static Book fromRow(Map<String, Object?> r) => Book(
         id: r['id'] as int?,
@@ -70,6 +93,8 @@ class Book {
         status: r['status'] as String?,
         intro: r['intro'] as String?,
         coverUrl: r['cover_url'] as String?,
+        folder: r['folder'] as String?,
+        tags: _tags(r['tags']),
         totalChapters: (r['total_chapters'] as int?) ?? 0,
         lastChapterIndex: (r['last_chapter_index'] as int?) ?? -1,
         lastOffset: (r['last_offset'] as num?)?.toDouble() ?? 0,
@@ -79,7 +104,7 @@ class Book {
         updatedAt: r['updated_at'] as int?,
       );
 
-  Book copyWith({int? id, int? totalChapters, int? lastChapterIndex, double? lastOffset, int? updatedAt, int? lastReadAt, int? pendingNew}) =>
+  Book copyWith({int? id, int? totalChapters, int? lastChapterIndex, double? lastOffset, int? updatedAt, int? lastReadAt, int? pendingNew, String? folder, List<String>? tags}) =>
       Book(
         sourceId: sourceId,
         bookKey: bookKey,
@@ -90,6 +115,8 @@ class Book {
         status: status,
         intro: intro,
         coverUrl: coverUrl,
+        folder: folder ?? this.folder,
+        tags: tags ?? this.tags,
         totalChapters: totalChapters ?? this.totalChapters,
         lastChapterIndex: lastChapterIndex ?? this.lastChapterIndex,
         lastOffset: lastOffset ?? this.lastOffset,

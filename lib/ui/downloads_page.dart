@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../l10n/strings.dart';
 import '../models/models.dart';
 import '../services/cf_solver.dart';
 import '../services/download_manager.dart';
 import '../services/http_service.dart';
 import '../services/library_service.dart';
+import '../sources/source_registry.dart';
 import 'book_detail_page.dart';
 
 /// 下載管理：所有書的下載狀態、暫停/續傳/取消/CF 驗證
@@ -25,9 +27,9 @@ class DownloadsPage extends StatelessWidget {
             Icon(Icons.download_done_outlined,
                 size: 72, color: Theme.of(context).disabledColor),
             const SizedBox(height: 16),
-            Text('沒有下載任務', style: Theme.of(context).textTheme.titleMedium),
+            Text(S.downloadsEmpty, style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: 8),
-            Text('在書籍詳情頁點「批次下載」即可離線閱讀',
+            Text(S.downloadsEmptyHint,
                 style: Theme.of(context).textTheme.bodySmall),
           ],
         ),
@@ -54,7 +56,7 @@ class _DownloadCard extends StatelessWidget {
     final library = context.watch<LibraryService>();
     final downloads = context.watch<DownloadManager>();
     final book = library.books.where((b) => b.id == bookId).firstOrNull;
-    final title = book?.title ?? '書籍 #$bookId';
+    final title = book?.title ?? S.downloadBookLabel(bookId);
 
     return Card(
       margin: const EdgeInsets.only(bottom: 8),
@@ -91,15 +93,15 @@ class _DownloadCard extends StatelessWidget {
             const SizedBox(height: 6),
             Text(
               '${state.done} / ${state.total}'
-              '${state.failed > 0 ? '，失敗 ${state.failed}' : ''}'
-              '${state.paused ? '（已暫停）' : ''}',
+              '${state.failed > 0 ? S.failedTag(state.failed) : ''}'
+              '${state.paused ? S.pausedTag : ''}',
               style: const TextStyle(fontSize: 12),
             ),
             if (state.cfBlocked)
               Padding(
                 padding: const EdgeInsets.only(top: 4),
                 child: Text(
-                  '這個書源需要 Cloudflare 驗證，驗證後可繼續下載',
+                  S.cfBlockedHint,
                   style:
                       TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.error),
                 ),
@@ -120,25 +122,25 @@ class _DownloadCard extends StatelessWidget {
                 if (state.running)
                   FilledButton.tonal(
                     onPressed: () => downloads.pause(bookId),
-                    child: const Text('暫停'),
+                    child: const Text(S.pause),
                   ),
                 if (state.cfBlocked)
                   FilledButton(
                     onPressed: () => _solveCf(context, downloads),
-                    child: const Text('重新驗證'),
+                    child: const Text(S.reverifyCf),
                   ),
                 if ((state.paused && !state.cfBlocked) || state.failed > 0)
                   FilledButton.tonal(
                     onPressed: () => downloads.resume(bookId),
-                    child: Text(state.failed > 0 ? '重試' : '繼續'),
+                    child: Text(state.failed > 0 ? S.retryDownload : S.resume),
                   ),
                 OutlinedButton(
                   onPressed: () => downloads.cancel(bookId),
-                  child: const Text('取消'),
+                  child: const Text(S.cancel),
                 ),
                 TextButton(
                   onPressed: () => downloads.clearState(bookId),
-                  child: const Text('清除紀錄'),
+                  child: const Text(S.clearRecord),
                 ),
               ],
             ),
@@ -149,11 +151,15 @@ class _DownloadCard extends StatelessWidget {
   }
 
   Future<void> _solveCf(BuildContext context, DownloadManager downloads) async {
+    final library = context.read<LibraryService>();
+    final book = library.books.where((b) => b.id == bookId).firstOrNull;
     final http = context.read<HttpService>();
     final ok = await CfSolver.solve(
       context,
       http,
-      url: 'https://twkan.com/',
+      url: book?.sourceId != null
+          ? context.read<SourceRegistry>().byId(book!.sourceId).baseUrl
+          : 'https://twkan.com/',
     );
     if (ok) downloads.resume(bookId);
   }

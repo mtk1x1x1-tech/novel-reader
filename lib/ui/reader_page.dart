@@ -57,7 +57,7 @@ class _ReaderPageState extends State<ReaderPage> {
   LibraryService get _library => context.read<LibraryService>();
   AppDatabase get _db => context.read<AppDatabase>();
   SourceRegistry get _registry => context.read<SourceRegistry>();
-  SettingsService get _settings => context.watch<SettingsService>();
+  SettingsService get _settings => context.read<SettingsService>();
 
   static const _themes = [
     (name: '白', bg: Color(0xFFFFFFFF), fg: Color(0xFF212121)),
@@ -128,7 +128,8 @@ class _ReaderPageState extends State<ReaderPage> {
       _idx = idx;
     });
     final ch = widget.chapters[idx];
-    final bookId = widget.book.id!;
+    final bookId = widget.book.id;
+    if (bookId == null) return;
     try {
       var paragraphs = await _db.getChapterContent(bookId, ch.key);
       if (paragraphs == null) {
@@ -239,9 +240,12 @@ class _ReaderPageState extends State<ReaderPage> {
 
   // ================= TTS 朗讀 =================
 
+  bool _ttsInitialized = false;
+
   Future<FlutterTts> _ensureTts() async {
     final tts = _tts ??= FlutterTts();
-    if (_tts == null) {
+    if (!_ttsInitialized) {
+      _ttsInitialized = true;
       try {
         if (await tts.isLanguageAvailable('zh-TW')) {
           await tts.setLanguage('zh-TW');
@@ -268,7 +272,6 @@ class _ReaderPageState extends State<ReaderPage> {
           });
         } catch (_) {}
       }
-      _tts = tts;
     }
     return tts;
   }

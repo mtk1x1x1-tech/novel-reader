@@ -1,12 +1,15 @@
 import 'dart:async';
 import 'dart:math';
 
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
 
+import '../l10n/strings.dart';
 import '../models/models.dart';
 import '../sources/source_registry.dart';
 import '../services/http_service.dart';
 import 'db.dart';
+import 'settings.dart';
 
 class _Task {
   final Book book;
@@ -26,8 +29,9 @@ class _Task {
 class DownloadManager extends ChangeNotifier {
   final AppDatabase _db;
   final SourceRegistry _sources;
+  final SettingsService? _settings;
 
-  DownloadManager(this._db, this._sources);
+  DownloadManager(this._db, this._sources, [this._settings]);
 
   /// bookId -> 狀態
   final Map<int, DownloadState> states = {};
@@ -218,6 +222,19 @@ class DownloadManager extends ChangeNotifier {
     if (wait > Duration.zero) await Future<void>.delayed(wait);
   }
 
+  /// 「僅 Wi-Fi 下載」網路檢查：未開啟此設定、或目前是 Wi-Fi／乙太網路 → 允許
+  Future<bool> _allowedByNetwork() async {
+    if (!(_settings?.wifiOnlyDownload ?? false)) return true;
+    try {
+      final results = await Connectivity().checkConnectivity();
+      return results.contains(ConnectivityResult.wifi) ||
+          results.contains(ConnectivityResult.ethernet);
+    } catch (_) {
+      // 判斷不了網路狀態時，寧可繼續下載（不要卡死佇列）
+      return true;
+    }
+  }
+
   /// 判斷錯誤是否為「被限流／被封鎖」
   static bool _looksBlocked(Object e) {
     final s = e.toString().toLowerCase();
@@ -252,6 +269,17 @@ class DownloadManager extends ChangeNotifier {
 
     for (var attempt = 0; attempt < 4; attempt++) {
       if (_paused.contains(bookId) || _cancelled.contains(bookId)) return;
+
+      // 僅 Wi-Fi 下載：目前走行動數據 → 暫停這本書，等回到 Wi-Fi／使用者手動續傳
+      if (attempt == 0 && !await _allowedByNetwork()) {
+        state.running = false;
+        state.paused = true;
+        state.error = S.wifiPaused;
+        _paused.add(bookId);
+        notifyListeners();
+        return;
+      }
+
       await _pace(book.sourceId);
       if (_paused.contains(bookId) || _cancelled.contains(bookId)) return;
 

@@ -149,10 +149,14 @@ class _SearchPageState extends State<SearchPage> {
 
     final match = context.read<SourceRegistry>().matchUrl(input);
     if (match == null) {
+      // 動態產生支援清單（新增書源後提示自動跟上，不再寫死）
+      final hosts = context.read<SourceRegistry>().supportedHosts();
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-            content: Text('無法辨識這個網址。目前支援：twkan.com、xsw.tw、'
-                'zhswx.com、69shuba.com 的書籍頁或目錄頁')),
+        SnackBar(
+            content: Text(hosts.isEmpty
+                ? '無法辨識這個網址（目前沒有可用的書源）'
+                : '無法辨識這個網址。目前支援：${hosts.join('、')} 的書籍頁或目錄頁'),
+            duration: const Duration(seconds: 4)),
       );
       return;
     }

@@ -284,6 +284,25 @@ class _SyncPageState extends State<SyncPage> {
               style: Theme.of(context).textTheme.bodySmall),
           if (s.lastResult.isNotEmpty)
             Text(s.lastResult, style: Theme.of(context).textTheme.bodySmall),
+          // F7：合併差異／衝突說明（採用哪台的進度、雲端刪了哪些書…）
+          if (s.lastMergeNotes.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text('這次同步做了什麼：', style: Theme.of(context).textTheme.bodySmall),
+            for (final n in s.lastMergeNotes)
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('・', style: TextStyle(fontSize: 12)),
+                    Expanded(
+                      child: Text(n,
+                          style: Theme.of(context).textTheme.bodySmall),
+                    ),
+                  ],
+                ),
+              ),
+          ],
           if (_msg.isNotEmpty) ...[
             const SizedBox(height: 10),
             Container(
