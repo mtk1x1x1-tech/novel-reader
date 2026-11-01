@@ -43,6 +43,23 @@ class HttpService {
   /// 單次回應大小上限（避免被超大回應拖垮記憶體）
   static const int maxBodyBytes = 5 * 1024 * 1024;
 
+  /// 連線層錯誤自動重試（總共嘗試 [maxRetries] 次）。
+  /// m.xsw.tw 自 2026-11 起會隨機切斷 TLS 握手（間歇性 HandshakeException：
+  /// 路徑無關、新連線也會發生）。瀏覽器會自動重試所以看起來正常；
+  /// App 過去一次失敗就直接報錯。只對「連線層」錯誤重試，HTTP 4xx/5xx 不重試。
+  static const int maxRetries = 3;
+
+  /// 判斷是否為值得重試的連線層錯誤（握手被切斷、連線重置、逾時）
+  static bool _isTransientConnectionError(Object e) {
+    final s = e.toString().toLowerCase();
+    return s.contains('handshakeexception') ||
+        s.contains('connection terminated') ||
+        s.contains('connection reset') ||
+        s.contains('connection closed') ||
+        s.contains('timed out') ||
+        s.contains('timeout');
+  }
+
   /// 啟動時載入上次保存的憑證（加密儲存；Cloudflare cookie 長效，
   /// 不保存的話每次重開 App 都要重新驗證）
   Future<void> loadPersisted() async {
@@ -216,9 +233,36 @@ class HttpService {
     return builder.takeBytes();
   }
 
+  /// 連線層錯誤自動重試：對 [op] 最多嘗試 [maxRetries] 次，
+  /// 只重試 [_isTransientConnectionError]（握手被切斷／連線重置／逾時），
+  /// 每次重試都是全新連線（client.send 本來就會重開），間隔 300ms → 800ms。
+  Future<T> _withRetry<T>(Future<T> Function() op) async {
+    var attempt = 0;
+    while (true) {
+      try {
+        return await op();
+      } on FetchException {
+        rethrow; // 語意明確的錯誤（回應過大等）不重試
+      } on CfChallengeException {
+        rethrow; // 交給驗證流程
+      } catch (e) {
+        attempt++;
+        if (attempt >= maxRetries || !_isTransientConnectionError(e)) rethrow;
+        // 指數一點點退避就好：這種隨機切斷通常下一次就過
+        await Future<void>.delayed(Duration(milliseconds: 300 * attempt));
+      }
+    }
+  }
+
   /// GET 回傳解碼後的 HTML；遇到 Cloudflare challenge 時先改走隱藏 WebView，
   /// 連瀏覽器都被擋才拋出 [CfChallengeException]
   Future<String> get(String url,
+      {String? userAgent, String? referer, bool detectCf = true}) async {
+    return _withRetry(() => _getOnce(url,
+        userAgent: userAgent, referer: referer, detectCf: detectCf));
+  }
+
+  Future<String> _getOnce(String url,
       {String? userAgent, String? referer, bool detectCf = true}) async {
     final uri = Uri.parse(url);
     http.Response res;
@@ -274,7 +318,11 @@ class HttpService {
   }
 
   /// 下載二進位（封面圖）。CF 主機改用瀏覽器抓。
-  Future<Uint8List> getBytes(String url, {String? userAgent}) async {
+  Future<Uint8List> getBytes(String url, {String? userAgent}) {
+    return _withRetry(() => _getBytesOnce(url, userAgent: userAgent));
+  }
+
+  Future<Uint8List> _getBytesOnce(String url, {String? userAgent}) async {
     try {
       final uri = Uri.parse(url);
       final req = http.Request('GET', uri)
@@ -305,6 +353,17 @@ class HttpService {
 
   /// POST 表單（搜尋用）
   Future<String> postForm(
+    String url,
+    Map<String, String> form, {
+    String? userAgent,
+    String? referer,
+    bool detectCf = true,
+  }) {
+    return _withRetry(() => _postFormOnce(url, form,
+        userAgent: userAgent, referer: referer, detectCf: detectCf));
+  }
+
+  Future<String> _postFormOnce(
     String url,
     Map<String, String> form, {
     String? userAgent,
