@@ -63,17 +63,36 @@ const String _probeJs = r'''
 class _CfPageState extends State<_CfPage> {
   InAppWebViewController? _controller;
   Timer? _poll;
+  Timer? _watchdog;
   bool _done = false;
   bool _checking = false;
   bool _loadedOnce = false;
   bool _blocked = false;
+  bool _loadFailed = false;
   int _elapsed = 0;
   String _status = '正在開啟驗證頁…';
   String _pageNote = '';
 
   @override
+  void initState() {
+    super.initState();
+    // WebView 至少回報過載入完成（onLoadStop）才算有回應；
+    // 20 秒都沒有 → 明確告知，不再無限轉圈
+    _watchdog = Timer(const Duration(seconds: 20), () {
+      if (!mounted || _loadedOnce || _done) return;
+      setState(() {
+        _loadFailed = true;
+        _status = '驗證頁載入逾時（20 秒沒有回應）。\n'
+            '可能是網路不穩、網站目前不通，或 App 內建瀏覽器異常。\n'
+            '請按「重新載入」；仍不行 → 設定 → 修復網頁元件；再不行 → 重新安裝 App。';
+      });
+    });
+  }
+
+  @override
   void dispose() {
     _poll?.cancel();
+    _watchdog?.cancel();
     super.dispose();
   }
 
@@ -194,12 +213,23 @@ class _CfPageState extends State<_CfPage> {
   void _reload() {
     setState(() {
       _blocked = false;
+      _loadFailed = false;
+      _loadedOnce = false;
       _elapsed = 0;
       _pageNote = '';
       _status = '重新載入中…';
     });
     _controller?.reload();
     _startPolling();
+    _watchdog?.cancel();
+    _watchdog = Timer(const Duration(seconds: 20), () {
+      if (!mounted || _loadedOnce || _done) return;
+      setState(() {
+        _loadFailed = true;
+        _status = '驗證頁載入逾時（20 秒沒有回應）。\n'
+            '請按「重新載入」；仍不行 → 設定 → 修復網頁元件；再不行 → 重新安裝 App。';
+      });
+    });
   }
 
   @override
@@ -208,7 +238,7 @@ class _CfPageState extends State<_CfPage> {
       appBar: AppBar(
         title: const Text('Cloudflare 驗證'),
         actions: [
-          if (_blocked)
+          if (_blocked || _loadFailed)
             TextButton(onPressed: _reload, child: const Text('重新載入'))
           else
             TextButton(onPressed: _manual, child: const Text('完成驗證')),
@@ -221,7 +251,7 @@ class _CfPageState extends State<_CfPage> {
       ),
       body: Column(
         children: [
-          if (!_blocked) const LinearProgressIndicator(),
+          if (!_blocked && !_loadFailed) const LinearProgressIndicator(),
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
             child: Column(
@@ -266,7 +296,29 @@ class _CfPageState extends State<_CfPage> {
               shouldOverrideUrlLoading: allowOnlyWebNavigation,
               onLoadStop: (controller, url) {
                 _loadedOnce = true;
+                _watchdog?.cancel();
+                if (_loadFailed) {
+                  setState(() {
+                    _loadFailed = false;
+                    _status = '頁面已載入';
+                  });
+                }
                 _startPolling();
+              },
+              onReceivedError: (controller, request, error) {
+                // WebView 連線／憑證類錯誤 → 不再無限轉圈，顯示明確失敗狀態
+                if (request.isForMainFrame == true) {
+                  _poll?.cancel();
+                  _watchdog?.cancel();
+                  if (mounted) {
+                    setState(() {
+                      _loadFailed = true;
+                      _status = '驗證頁載入失敗：${error.description}\n'
+                          '請按「重新載入」；仍不行 → 設定 → 修復網頁元件；'
+                          '再不行 → 重新安裝 App。';
+                    });
+                  }
+                }
               },
             ),
           ),

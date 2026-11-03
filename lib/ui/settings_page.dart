@@ -12,6 +12,7 @@ import '../services/http_service.dart';
 import '../services/settings.dart';
 import 'source_manager_page.dart';
 import 'sync_page.dart';
+import 'widgets.dart';
 
 /// 設定頁：背景更新通知、自動下載、閱讀體驗
 class SettingsPage extends StatefulWidget {
@@ -63,6 +64,49 @@ class _SettingsPageState extends State<SettingsPage> {
       messenger.showSnackBar(
         const SnackBar(content: Text('已清除通行資格與瀏覽器 cookie')),
       );
+    }
+  }
+
+  /// 修復網頁元件（iOS/Android 通用）：一鍵重置內建瀏覽器能清的一切
+  Future<void> _repairWebComponents(BuildContext context) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('修復網頁元件？'),
+        content: const Text(
+            '會重置內建瀏覽器的通行憑證、cookies 與所有網站資料（書架／書籍不受影響）。\n\n'
+            '用於：Cloudflare 驗證一直轉圈、過不了、或網頁整個打不開。\n\n'
+            '重置後請完全關閉 App 再開一次。'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(c, false), child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(c, true), child: const Text('重置')),
+        ],
+      ),
+    );
+    if (ok != true || !context.mounted) return;
+    final http = context.read<HttpService>();
+    // 1) App 自己的通行憑證（雲端同步資料不受影響）
+    await http.clearAllCredentials();
+    // 2) WebView 的 cookies
+    try {
+      await CookieManager.instance().deleteAllCookies();
+    } catch (_) {}
+    // 3) WebView 的所有網站資料（含 HTTP 磁碟快取／localStorage／IndexedDB…）
+    //    這才是能救「內建瀏覽器整個打不開」的關鍵（iOS 上相當於重置 WebKit 容器）
+    try {
+      await WebStorageManager.instance().removeDataModifiedSince(
+          dataTypes: WebsiteDataType.ALL, date: DateTime(1970));
+    } catch (_) {}
+    // 4) 封面磁碟快取
+    try {
+      await CoverDiskCache.clear();
+    } catch (_) {}
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('已重置網頁元件。請完全關閉 App 再開一次。'),
+          duration: Duration(seconds: 5)));
     }
   }
 
@@ -177,6 +221,14 @@ class _SettingsPageState extends State<SettingsPage> {
             subtitle: const Text('刪除已保存的 Cloudflare 通行 cookie 與瀏覽器 cookie。\n'
                 '下一次進入該網站需要重新通過驗證。'),
             onTap: () => _clearCredentials(context),
+          ),
+          ListTile(
+            leading: const Icon(Icons.build_outlined),
+            title: const Text('修復網頁元件'),
+            subtitle: const Text('一鍵重置內建瀏覽器（憑證／cookies／所有網站資料／封面快取）。\n'
+                '驗證一直轉圈、過不了、或網頁打不開時用；重置後請完全關閉 App 再開。'),
+            isThreeLine: true,
+            onTap: () => _repairWebComponents(context),
           ),
           const Divider(),
           const _SectionHeader('進階'),
