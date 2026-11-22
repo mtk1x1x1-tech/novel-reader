@@ -173,13 +173,69 @@ class _ReaderPageState extends State<ReaderPage> {
   }
 
   /// 到底（第一章／最後一章）時，用提示文字取代按鈕
-  Widget _edgeHint(({String name, Color bg, Color fg}) theme, String text) =>
-      Center(
-        child: Text(
-          text,
-          style: TextStyle(fontSize: 12, color: theme.fg.withValues(alpha: 0.6)),
+  /// 字級加減鍵：固定 48x48 觸控範圍（iOS/Android 最小建議值），
+  /// 有底色圓角讓它看起來就是按鈕，而不是一行散落的圖示。
+  /// 字級加減鍵：固定 56x56 觸控區（比 iOS/Android 建議的 48 再大一點，單手拇指好按），
+  /// 有底色圓角讓它看起來就是按鈕，而不是一行散落的圖示。
+  Widget _fontButton({
+    required ({String name, Color bg, Color fg}) theme,
+    required IconData icon,
+    required String tooltip,
+    VoidCallback? onTap,
+  }) {
+    final enabled = onTap != null;
+    final fg = theme.fg.withValues(alpha: enabled ? 1 : 0.28);
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: theme.fg.withValues(alpha: enabled ? 0.09 : 0.03),
+        borderRadius: BorderRadius.circular(28),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(28),
+          onTap: onTap,
+          child: SizedBox(
+            width: 56,
+            height: 56,
+            child: Icon(icon, color: fg, size: 28),
+          ),
         ),
-      );
+      ),
+    );
+  }
+
+  /// 底欄三個章節鍵：外觀一致；到底時換成灰色不可按（仍佔同寬，不會跳版），
+  /// 且文字自動縮小避免像「已經是 最後 一章」那樣斷成兩行。
+  Widget _chapterNavButton({
+    required ({String name, Color bg, Color fg}) theme,
+    required String label,
+    VoidCallback? onTap,
+    bool isHint = false,
+  }) {
+    final fg = isHint
+        ? theme.fg.withValues(alpha: 0.45)
+        : theme.fg.withValues(alpha: 0.9);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 2),
+      child: TextButton(
+        onPressed: onTap,
+        style: TextButton.styleFrom(
+          foregroundColor: fg,
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+          minimumSize: const Size(0, 44),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
+            label,
+            maxLines: 1,
+            softWrap: false,
+            style: TextStyle(fontSize: 13, color: fg),
+          ),
+        ),
+      ),
+    );
+  }
 
   void _go(int delta) {
     final next = _idx + delta;
@@ -818,29 +874,43 @@ class _ReaderPageState extends State<ReaderPage> {
                       children: [
                         Row(
                           children: [
-                            // 第一章時，按鈕位置改成提示文字
+                            // 第一章時，按鈕位置改成不可按的灰色提示
                             Expanded(
+                              flex: 4,
                               child: _idx <= 0
-                                  ? _edgeHint(theme, '已經是第一章')
-                                  : TextButton(
-                                      onPressed: () => _go(-1),
-                                      child: const Text('上一章'),
+                                  ? _chapterNavButton(
+                                      theme: theme,
+                                      label: '已經是第一章',
+                                      isHint: true,
+                                    )
+                                  : _chapterNavButton(
+                                      theme: theme,
+                                      label: '上一章',
+                                      onTap: () => _go(-1),
                                     ),
                             ),
                             Expanded(
-                              child: TextButton(
-                                onPressed: () => Navigator.of(context).pop(),
-                                child: const Text('回到目錄'),
+                              flex: 4,
+                              child: _chapterNavButton(
+                                theme: theme,
+                                label: '回到目錄',
+                                onTap: () => Navigator.of(context).pop(),
                               ),
                             ),
-                            // 最後一章時，按鈕位置改成提示文字
+                            // 最後一章時，按鈕位置改成不可按的灰色提示
                             Expanded(
+                              flex: 5,
                               child: (widget.chapters.isEmpty ||
                                       _idx >= widget.chapters.length - 1)
-                                  ? _edgeHint(theme, '已經是最後一章')
-                                  : TextButton(
-                                      onPressed: () => _go(1),
-                                      child: const Text('下一章'),
+                                  ? _chapterNavButton(
+                                      theme: theme,
+                                      label: '已經是最後一章',
+                                      isHint: true,
+                                    )
+                                  : _chapterNavButton(
+                                      theme: theme,
+                                      label: '下一章',
+                                      onTap: () => _go(1),
                                     ),
                             ),
                             // 自動捲動
@@ -891,17 +961,31 @@ class _ReaderPageState extends State<ReaderPage> {
                         ),
                         Row(
                           children: [
-                            IconButton(
-                              icon: Icon(Icons.remove, color: theme.fg),
+                            // 字級加減：放大成 56x56 觸控圓鈕，避免太窄按不到
+                            _fontButton(
+                              theme: theme,
+                              icon: Icons.remove,
                               tooltip: '字級縮小',
-                              onPressed: () => _settings.setFontSize(fontSize - 1),
+                              onTap: fontSize > 12
+                                  ? () => _settings.setFontSize(fontSize - 1)
+                                  : null,
                             ),
-                            Text('${fontSize.round()}',
-                                style: TextStyle(color: theme.fg, fontSize: 12)),
-                            IconButton(
-                              icon: Icon(Icons.add, color: theme.fg),
+                            SizedBox(
+                              width: 40,
+                              child: Text('${fontSize.round()}',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                      color: theme.fg,
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w600)),
+                            ),
+                            _fontButton(
+                              theme: theme,
+                              icon: Icons.add,
                               tooltip: '字級放大',
-                              onPressed: () => _settings.setFontSize(fontSize + 1),
+                              onTap: fontSize < 32
+                                  ? () => _settings.setFontSize(fontSize + 1)
+                                  : null,
                             ),
                             const Spacer(),
                             Text('第 ${_idx + 1} / ${widget.chapters.length} 章',
