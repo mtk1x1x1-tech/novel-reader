@@ -57,7 +57,9 @@ class _ReaderPageState extends State<ReaderPage> {
   LibraryService get _library => context.read<LibraryService>();
   AppDatabase get _db => context.read<AppDatabase>();
   SourceRegistry get _registry => context.read<SourceRegistry>();
-  SettingsService get _settings => context.read<SettingsService>();
+  /// 回歸測試會讀這裡的原始碼，確認 SettingsService 是用 watch（訂閱）取的。
+  /// read 只會取當下值：改了字級/主題不會重建畫面，要重開 App 才看到 → 那是舊 bug。
+  SettingsService get _settings => context.watch<SettingsService>();
 
   static const _themes = [
     (name: '白', bg: Color(0xFFFFFFFF), fg: Color(0xFF212121)),
@@ -236,6 +238,10 @@ class _ReaderPageState extends State<ReaderPage> {
       ),
     );
   }
+
+  /// 是否在最後一章（底欄排版用）
+  bool get _isLastChapter =>
+      widget.chapters.isNotEmpty && _idx >= widget.chapters.length - 1;
 
   void _go(int delta) {
     final next = _idx + delta;
@@ -799,10 +805,12 @@ class _ReaderPageState extends State<ReaderPage> {
 
   @override
   Widget build(BuildContext context) {
+    // 用 watch（不是 read）：設定被改時（字級、主題…）這個畫面要立刻重建，
+    // 否則按了字級加減只有存檔生效，要重開 App 才看到變化。
+    final settings = context.watch<SettingsService>();
     final brightness = MediaQuery.of(context).platformBrightness;
-    final theme =
-        _resolveTheme(_settings.themeIndex, brightness);
-    final fontSize = _settings.fontSize;
+    final theme = _resolveTheme(settings.themeIndex, brightness);
+    final fontSize = settings.fontSize;
     final book = widget.book;
 
     return Scaffold(
@@ -872,40 +880,55 @@ class _ReaderPageState extends State<ReaderPage> {
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
+                        // 章節鍵：第一章 → 【已經是第一章】【回到目錄】【下一章】
+                        //         最後一章 → 【上一章】【這是最後一章】【回到目錄】
                         Row(
                           children: [
-                            // 第一章時，按鈕位置改成不可按的灰色提示
                             Expanded(
-                              flex: 4,
-                              child: _idx <= 0
+                              child: _isLastChapter
                                   ? _chapterNavButton(
                                       theme: theme,
-                                      label: '已經是第一章',
+                                      label: '上一章',
+                                      onTap: () => _go(-1),
+                                    )
+                                  : _idx <= 0
+                                      ? _chapterNavButton(
+                                          theme: theme,
+                                          label: '已經是第一章',
+                                          isHint: true,
+                                        )
+                                      : _chapterNavButton(
+                                          theme: theme,
+                                          label: '上一章',
+                                          onTap: () => _go(-1),
+                                        ),
+                            ),
+                            // 中間鍵：最後一章時是「這是最後一章」的提示文字，
+                            // 其餘情況是「回到目錄」
+                            Expanded(
+                              flex: _isLastChapter ? 5 : 4,
+                              child: _isLastChapter
+                                  ? _chapterNavButton(
+                                      theme: theme,
+                                      label: '這是最後一章',
                                       isHint: true,
                                     )
                                   : _chapterNavButton(
                                       theme: theme,
-                                      label: '上一章',
-                                      onTap: () => _go(-1),
+                                      label: '回到目錄',
+                                      onTap: () =>
+                                          Navigator.of(context).pop(),
                                     ),
                             ),
+                            // 右鍵：最後一章時是「回到目錄」，其餘是「下一章」
                             Expanded(
                               flex: 4,
-                              child: _chapterNavButton(
-                                theme: theme,
-                                label: '回到目錄',
-                                onTap: () => Navigator.of(context).pop(),
-                              ),
-                            ),
-                            // 最後一章時，按鈕位置改成不可按的灰色提示
-                            Expanded(
-                              flex: 5,
-                              child: (widget.chapters.isEmpty ||
-                                      _idx >= widget.chapters.length - 1)
+                              child: _isLastChapter
                                   ? _chapterNavButton(
                                       theme: theme,
-                                      label: '已經是最後一章',
-                                      isHint: true,
+                                      label: '回到目錄',
+                                      onTap: () =>
+                                          Navigator.of(context).pop(),
                                     )
                                   : _chapterNavButton(
                                       theme: theme,
@@ -924,13 +947,17 @@ class _ReaderPageState extends State<ReaderPage> {
                                 color: theme.fg,
                               ),
                               label: Text(
-                                _autoTimer != null ? '自動${_autoNames[_autoLevel]}' : '自動',
+                                _autoTimer != null
+                                    ? '自動${_autoNames[_autoLevel]}'
+                                    : '自動',
                                 style: TextStyle(color: theme.fg),
                               ),
                             ),
                             // 朗讀主按鍵（圓形、明顯）
                             Tooltip(
-                              message: _ttsSpeaking ? '停止朗讀' : '從目前段落開始朗讀',
+                              message: _ttsSpeaking
+                                  ? '停止朗讀'
+                                  : '從目前段落開始朗讀',
                               child: Material(
                                 color: _ttsSpeaking
                                     ? const Color(0xFFD32F2F)
@@ -942,9 +969,13 @@ class _ReaderPageState extends State<ReaderPage> {
                                   child: Padding(
                                     padding: const EdgeInsets.all(9),
                                     child: Icon(
-                                      _ttsSpeaking ? Icons.stop : Icons.play_arrow,
+                                      _ttsSpeaking
+                                          ? Icons.stop
+                                          : Icons.play_arrow,
                                       size: 22,
-                                      color: _ttsSpeaking ? Colors.white : theme.fg,
+                                      color: _ttsSpeaking
+                                          ? Colors.white
+                                          : theme.fg,
                                     ),
                                   ),
                                 ),
@@ -954,7 +985,8 @@ class _ReaderPageState extends State<ReaderPage> {
                             IconButton(
                               tooltip: '朗讀設定：聲音、語速、起點',
                               visualDensity: VisualDensity.compact,
-                              icon: Icon(Icons.graphic_eq, size: 20, color: theme.fg),
+                              icon: Icon(Icons.graphic_eq,
+                                  size: 20, color: theme.fg),
                               onPressed: _showTtsSettings,
                             ),
                           ],
