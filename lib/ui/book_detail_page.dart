@@ -243,7 +243,10 @@ class _BookDetailPageState extends State<BookDetailPage> {
         context: context,
         isScrollControlled: true,
         showDragHandle: true,
-        builder: (_) => _ChapterPickerSheet(chapters: undownloaded),
+        builder: (_) => _ChapterPickerSheet(
+          chapters: undownloaded,
+          reversed: _reversed,
+        ),
       );
       if (!mounted) return;
       if (picked == null || picked.isEmpty) return;
@@ -847,17 +850,28 @@ class _ErrorView extends StatelessWidget {
 }
 
 /// 勾選要下載的章節（只列出還沒下載的）
+///
+/// [reversed] 沿用書本目錄頁目前的排序方向：目錄頁切到倒序時，
+/// 這裡也從最後一章列出，避免「目錄倒序、勾選卻變正序」的跳動，
+/// 同時讓 enqueueChapters 的實際下載順序跟清單看到的順序一致。
 class _ChapterPickerSheet extends StatefulWidget {
   final List<ChapterRef> chapters;
-  const _ChapterPickerSheet({required this.chapters});
+  final bool reversed;
+  const _ChapterPickerSheet({required this.chapters, this.reversed = false});
 
   @override
   State<_ChapterPickerSheet> createState() => _ChapterPickerSheetState();
 }
 
 class _ChapterPickerSheetState extends State<_ChapterPickerSheet> {
+  /// 清單顯示用：依目錄的排序方向排好（widget.chapters 本身是書本順序）
+  late final List<ChapterRef> _list =
+      widget.reversed
+          ? widget.chapters.reversed.toList(growable: false)
+          : List<ChapterRef>.unmodifiable(widget.chapters);
+
   late final Set<String> _sel =
-      widget.chapters.map((c) => c.key).toSet();
+      _list.map((c) => c.key).toSet();
 
   @override
   Widget build(BuildContext context) {
@@ -872,7 +886,9 @@ class _ChapterPickerSheetState extends State<_ChapterPickerSheet> {
               children: [
                 Expanded(
                   child: Text(
-                    '已選 ${_sel.length} / ${widget.chapters.length} 章',
+                    // 顯示目前排序，讓使用者知道清單跟目錄是同一方向
+                    '已選 ${_sel.length} / ${_list.length} 章'
+                    '（${widget.reversed ? '倒序：最新在上' : '正序：第 1 章在上'}）',
                     style: const TextStyle(
                         fontSize: 15, fontWeight: FontWeight.bold),
                   ),
@@ -881,7 +897,7 @@ class _ChapterPickerSheetState extends State<_ChapterPickerSheet> {
                   onPressed: () => setState(() {
                     _sel
                       ..clear()
-                      ..addAll(widget.chapters.map((c) => c.key));
+                      ..addAll(_list.map((c) => c.key));
                   }),
                   child: const Text('全選'),
                 ),
@@ -895,9 +911,9 @@ class _ChapterPickerSheetState extends State<_ChapterPickerSheet> {
           const Divider(height: 1),
           Expanded(
             child: ListView.builder(
-              itemCount: widget.chapters.length,
+              itemCount: _list.length,
               itemBuilder: (c, i) {
-                final ch = widget.chapters[i];
+                final ch = _list[i];
                 final checked = _sel.contains(ch.key);
                 return CheckboxListTile(
                   dense: true,
@@ -929,12 +945,9 @@ class _ChapterPickerSheetState extends State<_ChapterPickerSheet> {
               child: FilledButton(
                 onPressed: _sel.isEmpty
                     ? null
-                    : () {
-                        final picked = widget.chapters
-                            .where((c) => _sel.contains(c.key))
-                            .toList();
-                        Navigator.pop(context, picked);
-                      },
+                    // 依清單（畫面）的排列順序回傳，下載順序就跟看到的順序一致
+                    : () => Navigator.pop(
+                         context, _list.where((c) => _sel.contains(c.key)).toList()),
                 child: Text(_sel.isEmpty
                     ? '請至少選 1 章'
                     : '開始下載（${_sel.length} 章）'),
@@ -946,3 +959,4 @@ class _ChapterPickerSheetState extends State<_ChapterPickerSheet> {
     );
   }
 }
+
