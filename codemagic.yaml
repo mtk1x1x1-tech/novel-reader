@@ -125,6 +125,51 @@ workflows:
     artifacts:
       - build/ios/iphoneos/Runner-unsigned.zip
 
+  # ============ iOS：快速出包（只手動觸發、跳過分析與測試）============
+  # 用途：只想快點拿到可安裝的新 IPA 時用這個。
+  #   Codemagic 網頁 → Start new build → 選「iOS 快速出包」→ 約 5-7 分鐘
+  # 與 ios-unsigned 的差別：不跑 analyze / test（省 2-4 分鐘）、不自動觸發。
+  # 正式發布前仍建議跑一次 ios-unsigned（含測試）。
+  ios-fast:
+    name: iOS 快速出包
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    environment:
+      flutter: 3.47.7
+      xcode: latest
+    cache:
+      cache_paths:
+        - ~/.pub-cache
+        - $HOME/Library/Caches/CocoaPods
+    scripts:
+      # 編碼檢查很快，留著：非 UTF-8 會讓 flutter 直接崩潰，這是最常見的失敗原因
+      - name: 檢查文字檔編碼
+        script: dart tool/check_encoding.dart .
+      - name: 取得套件
+        script: flutter pub get
+      - name: 建置 iOS（未簽章）
+        script: |
+          set +e
+          flutter build ios --release --no-codesign 2>&1 | tee ios-build.log
+          code=${PIPESTATUS[0]}
+          if [ "$code" != "0" ]; then
+            echo ""
+            echo "================ 建置失敗：錯誤關鍵字 ================"
+            grep -n -i -E "error[: ]|failed|not found|requires|deployment target|Sandbox|CocoaPods|pod install|could not|Unknown|missing" ios-build.log | tail -n 60
+            echo ""
+            echo "================ 最後 200 行 ================"
+            tail -n 200 ios-build.log
+            echo "================ 結束 ================"
+            exit 1
+          fi
+      - name: 打包 .app
+        script: |
+          cd build/ios/iphoneos
+          zip -qry Runner-unsigned.zip Runner.app
+          ls -lh Runner-unsigned.zip
+    artifacts:
+      - build/ios/iphoneos/Runner-unsigned.zip
+
   # ============ iOS：TestFlight（需付費開發者帳號）============
   # 【先註解掉】因為它引用 Codemagic 後台的 App Store Connect 整合，
   # 在還沒建立該整合前啟動建置會出現設定錯誤。
