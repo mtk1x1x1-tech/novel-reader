@@ -388,7 +388,13 @@ class _ResultTile extends StatelessWidget {
               SizedBox(
                 width: 56,
                 height: 78,
-                child: CoverImage(url: item.coverUrl, userAgent: source.userAgent),
+                child: CoverImage(
+                  url: item.coverUrl,
+                  userAgent: source.userAgent,
+                  baseUrl: source.baseUrl,
+                  title: item.title,
+                  author: item.author,
+                ),
               ),
               const SizedBox(width: 12),
               Expanded(

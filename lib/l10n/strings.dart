@@ -47,6 +47,26 @@ class S {
   static const bookMeta = '書單／標籤';
   static const removeFromShelf = '從書架移除';
 
+  // ---- 封面 ----
+  static const coverChange = '更換封面';
+  static const coverAutoSearch = '自動搜尋封面';
+  static const coverAutoSearchHint = '用書名到各書源找，點選喜歡的圖即可套用';
+  static const coverSearching = '正在搜尋封面…';
+  static const coverNoResult = '找不到符合的封面，可改貼圖片網址或從相簿選擇';
+  static const coverPasteUrl = '貼上圖片網址';
+  static const coverPickLocal = '從相簿選擇';
+  static const coverDelete = '刪除封面';
+  static const coverApplied = '已更新封面';
+  static const coverDeleted = '已刪除封面';
+  static const coverNeedShelf = '加入書架後才能更換封面';
+  static const coverNone = '目前沒有封面';
+  static const coverAutoFill = '自動生成封面';
+  static const coverAutoFillHint = '沒有封面時，用書名和作者本地畫一張（不連網）';
+  static const coverInvalidUrl = '請輸入 http 或 https 開頭的圖片網址';
+  static const coverBadImage = '這個網址抓不到圖片（可能不是圖片或需要登入）';
+  static const coverImageTooBig = '圖片太大（上限 5 MB）';
+  static const coverNotImage = '這不是圖片檔';
+
   // 書單／標籤編輯
   static const metaFolderLabel = '書單（資料夾），留空 = 未分類';
   static const metaTagsLabel = '標籤（用 、 或 , 分隔，可多個）';

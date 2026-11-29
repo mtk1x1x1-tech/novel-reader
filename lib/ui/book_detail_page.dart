@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../l10n/strings.dart';
 import '../models/models.dart';
 import '../services/cf_solver.dart';
 import '../services/db.dart';
@@ -10,6 +11,7 @@ import '../services/library_service.dart';
 import '../services/settings.dart';
 import '../sources/novel_source.dart';
 import '../sources/source_registry.dart';
+import 'cover_page.dart';
 import 'guards.dart';
 import 'reader_page.dart';
 import 'widgets.dart';
@@ -149,6 +151,20 @@ class _BookDetailPageState extends State<BookDetailPage> {
       _inShelf = true;
     });
     return saved;
+  }
+
+  /// 點封面 → 更換封面（要已加入書架才能存）
+  Future<void> _openCoverSheet(Book book) async {
+    final id = book.id;
+    if (id == null) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text(S.coverNeedShelf)));
+      return;
+    }
+    await showCoverSheet(context, book);
+    // 面板改的是資料庫與書架上的那本，這裡要重新讀回來才會顯示新封面
+    final fresh = await _library.findById(id);
+    if (fresh != null && mounted) setState(() => _book = fresh);
   }
 
   Future<void> _startReading() async {
@@ -521,10 +537,39 @@ class _BookDetailPageState extends State<BookDetailPage> {
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              SizedBox(
-                width: 96,
-                height: 134,
-                child: CoverImage(url: book.coverUrl, userAgent: source.userAgent),
+              GestureDetector(
+                onTap: () => _openCoverSheet(book),
+                child: SizedBox(
+                  width: 96,
+                  height: 134,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      CoverImage(
+                        url: book.coverUrl,
+                        userAgent: source.userAgent,
+                        baseUrl: source.baseUrl,
+                        title: book.title,
+                        author: book.author,
+                      ),
+                      // 點封面即可更換（沒有封面時也看得到這個提示）
+                      Positioned(
+                        right: 0,
+                        bottom: 0,
+                        child: Container(
+                          padding: const EdgeInsets.all(4),
+                          decoration: const BoxDecoration(
+                            color: Colors.black54,
+                            borderRadius:
+                                BorderRadius.only(topLeft: Radius.circular(8)),
+                          ),
+                          child: const Icon(Icons.photo_camera_outlined,
+                              size: 15, color: Colors.white),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
               const SizedBox(width: 12),
               Expanded(

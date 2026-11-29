@@ -197,6 +197,13 @@ class _SettingsPageState extends State<SettingsPage> {
             value: settings.wifiOnlyDownload,
             onChanged: (v) => settings.setWifiOnlyDownload(v),
           ),
+          SwitchListTile(
+            secondary: const Icon(Icons.image_outlined),
+            title: const Text(S.coverAutoFill),
+            subtitle: const Text(S.coverAutoFillHint),
+            value: settings.autoCoverFill,
+            onChanged: (v) => settings.setAutoCoverFill(v),
+          ),
           const Divider(),
           const _SectionHeader('閱讀體驗'),
           SwitchListTile(

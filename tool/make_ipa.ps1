@@ -9,7 +9,7 @@
 
 .EXAMPLE
   .\tool\make_ipa.ps1
-  自動找 build\Runner-unsigned.zip，輸出 build\novel-reader.ipa
+  自動找 build\Runner-unsigned.zip，輸出 release\<版號>\novel-reader.ipa
 
 .EXAMPLE
   .\tool\make_ipa.ps1 -Expect "這是最後一章"
@@ -18,7 +18,7 @@
 param(
   # 來源 zip；不給就自動找 build\Runner-unsigned.zip，找不到再找 Downloads 最新的
   [string]$ZipPath = "",
-  # 輸出 .ipa 路徑；預設 build\novel-reader.ipa
+  # 輸出 .ipa 路徑；預設 release\<版號>\novel-reader.ipa
   [string]$OutPath = "",
   # 想確認有被編進 App 的字串（會用 UTF-16LE 搜 AOT 二進位）
   [string]$Expect = "",
@@ -37,6 +37,15 @@ function Say([string]$msg, [string]$color = 'Gray') {
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $buildDir = Join-Path $projectRoot 'build'
 $pubspec = Join-Path $projectRoot 'pubspec.yaml'
+
+# 統一輸出目錄：release\<版號>\（APK 與 IPA 都放這裡，資料夾名 = pubspec 版號）
+$verName = $null
+if (Test-Path $pubspec) {
+  $pv = Select-String -Path $pubspec -Pattern '^\s*version:\s*([0-9]+\.[0-9]+\.[0-9]+)\+([0-9]+)' |
+    Select-Object -First 1
+  if ($pv) { $verName = $pv.Matches[0].Groups[1].Value }
+}
+$releaseDir = Join-Path $projectRoot (Join-Path 'release' $(if ($verName) { $verName } else { 'unknown' }))
 
 # ---------- 1. 找來源 zip ----------
 if ([string]::IsNullOrWhiteSpace($ZipPath)) {
@@ -97,10 +106,11 @@ Copy-Item $appDir.FullName (Join-Path $payload $appDir.Name) -Recurse -Force
 
 # ---------- 6. 打包成標準 zip 並改名 .ipa ----------
 if ([string]::IsNullOrWhiteSpace($OutPath)) {
-  $OutPath = Join-Path $buildDir 'novel-reader.ipa'
+  $OutPath = Join-Path $releaseDir 'novel-reader.ipa'
 } elseif (-not [System.IO.Path]::IsPathRooted($OutPath)) {
   $OutPath = Join-Path $projectRoot $OutPath
 }
+New-Item -ItemType Directory -Path (Split-Path -Parent $OutPath) -Force | Out-Null
 if (Test-Path $OutPath) { Remove-Item $OutPath -Force }
 
 Say "打包…"

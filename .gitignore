@@ -64,6 +64,7 @@ ios/Podfile.lock
 *.aab
 *.ipa
 *.app
+/release/
 
 # Local scratch / tool output
 _tmp/

@@ -144,6 +144,21 @@ class LibraryService extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 設定封面（`http(s)` 網址或 `local:<檔名>`；null / 空 = 沒有封面）。
+  /// 會更新 updated_at，讓手動封面也能同步到其他裝置。
+  Future<void> setCoverUrl(int bookId, String? url) async {
+    final v = (url == null || url.trim().isEmpty) ? null : url.trim();
+    await _db.updateBookFields(bookId, {
+      'cover_url': v,
+      'updated_at': DateTime.now().millisecondsSinceEpoch,
+    });
+    final i = books.indexWhere((b) => b.id == bookId);
+    if (i >= 0) {
+      books[i].coverUrl = v;
+      notifyListeners();
+    }
+  }
+
   /// 重新綁定到其他書源（原書源失效時）。回傳 false 表示目標已被佔用。
   Future<bool> relink(int bookId, String newSourceId, String newBookKey) async {
     final ok = await _db.relinkBook(bookId, newSourceId, newBookKey);

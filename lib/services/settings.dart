@@ -19,6 +19,9 @@ class SettingsService extends ChangeNotifier {
   // 僅 Wi-Fi 下載（行動數據時暫停批次下載，避免吃流量）
   bool wifiOnlyDownload = false;
 
+  // 沒有封面時，本地生成「文字封面」（書名＋作者，純離線繪製）
+  bool autoCoverFill = true;
+
   // 書架排序：0 最近閱讀 1 加入時間 2 書名 3 更新時間
   int shelfSortIndex = 0;
 
@@ -87,6 +90,7 @@ class SettingsService extends ChangeNotifier {
     bgCheckHours = sp.getInt('bg_check_hours') ?? bgCheckHours;
     keepScreenOn = sp.getBool('keep_screen_on') ?? keepScreenOn;
     wifiOnlyDownload = sp.getBool('wifi_only_download') ?? wifiOnlyDownload;
+    autoCoverFill = sp.getBool('auto_cover_fill') ?? autoCoverFill;
     shelfSortIndex = sp.getInt('shelf_sort_index') ?? shelfSortIndex;
     final orderJson = sp.getString('chapter_order');
     if (orderJson != null) {
@@ -152,6 +156,16 @@ class SettingsService extends ChangeNotifier {
     notifyListeners();
     final sp = await SharedPreferences.getInstance();
     await sp.setBool('wifi_only_download', v);
+  }
+
+  // ---- 封面 ----
+
+  /// 沒有封面時是否顯示本地生成的「文字封面」
+  Future<void> setAutoCoverFill(bool v) async {
+    autoCoverFill = v;
+    notifyListeners();
+    final sp = await SharedPreferences.getInstance();
+    await sp.setBool('auto_cover_fill', v);
   }
 
   /// 讀取某本書的章節目錄排序（true = 倒序）

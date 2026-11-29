@@ -9,6 +9,7 @@ import '../services/library_service.dart';
 import '../services/settings.dart';
 import '../sources/source_registry.dart';
 import 'book_detail_page.dart';
+import 'cover_page.dart';
 import 'settings_page.dart';
 import 'widgets.dart';
 
@@ -340,7 +341,13 @@ class _BookCard extends StatelessWidget {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  CoverImage(url: book.coverUrl, userAgent: source.userAgent),
+                  CoverImage(
+                    url: book.coverUrl,
+                    userAgent: source.userAgent,
+                    baseUrl: source.baseUrl,
+                    title: book.title,
+                    author: book.author,
+                  ),
                   // 卡片選單（移除等）—— 40x40 觸控目標，離卡片角落有留邊
                   Positioned(
                     left: 4,
@@ -366,12 +373,18 @@ class _BookCard extends StatelessWidget {
                                   builder: (_) => BookDetailPage(bookId: book.id),
                                 ));
                               }
+                            } else if (v == 'cover') {
+                              if (context.mounted) {
+                                await showCoverSheet(context, book);
+                              }
                             } else if (v == 'meta') {
                               if (context.mounted) await editBookMeta(context, book);
                             }
                           },
                           itemBuilder: (_) => const [
                             PopupMenuItem(value: 'detail', child: Text(S.bookDetail)),
+                            PopupMenuItem(
+                                value: 'cover', child: Text(S.coverChange)),
                             PopupMenuItem(
                                 value: 'meta', child: Text(S.bookMeta)),
                             PopupMenuItem(
@@ -472,6 +485,14 @@ class _BookCard extends StatelessWidget {
                 Navigator.of(context).push(MaterialPageRoute(
                   builder: (_) => BookDetailPage(bookId: book.id),
                 ));
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.image_outlined),
+              title: const Text(S.coverChange),
+              onTap: () async {
+                Navigator.of(ctx).pop();
+                if (context.mounted) await showCoverSheet(context, book);
               },
             ),
             ListTile(
