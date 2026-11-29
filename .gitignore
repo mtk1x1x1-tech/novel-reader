@@ -53,6 +53,8 @@ android/key.properties
 **/*.keystore
 android/local.properties
 /android/.gradle/
+/android/.gradle.pre-direct-*/
+/.gradle-user-home/
 /android/build/
 ios/build/
 ios/Pods/

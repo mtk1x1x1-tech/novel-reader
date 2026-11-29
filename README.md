@@ -26,7 +26,9 @@ flutter test                   # 15/15
 flutter build apk --release    # 產出 build/app/outputs/flutter-apk/app-release.apk
 ```
 
-開發機有特殊建置環境（Gradle 位置、AGP 版本鎖定、中文路徑分析器會壞）——請務必照 RULES.md 第 9 節流程：robocopy 到 `C:\dev\nr_build` 再建置。
+Windows 上請從 `D:\LAB\novel_reader` 執行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\tool\make_apk.ps1`。直接在專案建置，不再複製到其他目錄；勿從中文路徑啟動 Flutter。
+
+`D:\LAB\novel_reader` 是實體目錄；舊中文路徑保留為相容 junction。各版 APK 和 IPA 統一放在 `release\<版號>\`。
 
 ## iOS
 
