@@ -76,3 +76,8 @@ scratch/
 
 # git bundle backups
 *.bundle
+
+# Internal docs (不公開)
+HANDOVER.md
+RULES.md
+AGENTS.md
