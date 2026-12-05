@@ -23,19 +23,11 @@
 
 ---
 
-## 📱 螢幕截圖
-
-| 書架 | 閱讀器 | TTS 面板 | 書單/標籤 |
-|------|--------|----------|-----------|
-| ![書架](docs/screenshots/shelf.png) | ![閱讀器](docs/screenshots/reader.png) | ![TTS](docs/screenshots/tts.png) | ![書單](docs/screenshots/folders.png) |
-
----
-
 ## 🚀 快速開始
 
 ### 下載安裝
 - **Android**：前往 [Releases](https://github.com/mtk1x1x1-tech/novel-reader/releases) 下載最新 `app-release.apk`
-- **iOS**：下載 `novel-reader.ipa` 使用 [Sideloadly](https://sideloadly.io/) 或 [TrollStore](https://github.com/opa334/TrollStore) 側載（需每 7 天重簽，或使用 TrollStore 永久安裝）
+- **iOS**：下載 `novel-reader.ipa` 使用 [Sideloadly](https://sideloadly.io/) 或 [TrollStore](https://github.com/opa334/TrollStore) 側載
 
 ### 從原始碼建置
 
@@ -45,8 +37,6 @@
 
 **Android APK**
 ```bash
-# 必須從 ASCII 路徑執行（避免中文路徑編譯錯誤）
-cd D:\LAB\novel_reader
 flutter pub get
 flutter analyze
 flutter test
@@ -54,22 +44,13 @@ flutter build apk --release
 # 產出：build/app/outputs/flutter-apk/app-release.apk
 ```
 
-**Windows 一鍵出包（含驗證）**
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\tool\make_apk.ps1
+**iOS IPA**
+```bash
+flutter pub get
+flutter test
+flutter build ipa --release
+# 或使用 xcross 於 Windows 交叉編譯（需額外工具鏈設定）
 ```
-
-**iOS IPA（Windows 本機交叉編譯，主流程）**
-```powershell
-# 需已設定 xcross 工具鏈（見 HANDOVER.md）
-$env:PATH = 'C:\Users\Mark\AppData\Local\NS Port Builder\tools\llvm-mingw-20261020\bin;D:\LAB\FlutterSDK\flutter-3.47.6\bin;D:\LAB\FlutterSDK\xcross-2.1.3\bin;' + [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User') + ';' + $env:PATH
-flutter.bat pub get
-flutter.bat test --no-pub
-xcross flutter build --release --ipa --no-pub --build-name 1.9.0 --build-number 9
-# 產出：build\xcross-ios\novel-reader-windows.ipa
-```
-
-> 詳細建置流程、iOS 免 macOS 側載教學、xcross 環境設定請見 [HANDOVER.md](HANDOVER.md)
 
 ---
 
@@ -106,14 +87,11 @@ lib/
 
 ## 🤝 貢獻指南
 
-歡迎 Issue 與 PR！請先閱讀：
-- [RULES.md](RULES.md) — 開發環境規範、編碼風格、提交規則
-- [HANDOVER.md](HANDOVER.md) — 專案架構、書源擴充、建置流程完整說明
+歡迎 Issue 與 PR！
 
 **提交前檢查清單**
 - [ ] `flutter analyze` → 0 issues
 - [ ] `flutter test` → 全部通過
-- [ ] `dart run tool/check_encoding.dart .` → 編碼正確
 - [ ] 新增字串已加入 `lib/l10n/strings.dart`
 
 ---
