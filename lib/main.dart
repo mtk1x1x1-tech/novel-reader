@@ -43,6 +43,17 @@ void main() async {
   final db = AppDatabase();
   final registry = SourceRegistry(http, customStore, defStore, settings);
 
+  // 同步設定（WebDAV 帳號／密碼存在加密儲存）在 App 啟動時就載完。
+  // 以前是第一次開「雲端同步」頁才載入，UI 會先拿到預設空值，
+  // 只要按到任何會儲存的按鈕，磁碟上已存的帳密就被空白覆蓋掉。
+  final sync = SyncService(
+    db: db,
+    settings: settings,
+    customStore: customStore,
+    defStore: defStore,
+  );
+  await sync.load();
+
   if (Platform.isAndroid) {
     await Workmanager().initialize(callbackDispatcher);
     await BackgroundChecker.initNotifications();
@@ -59,6 +70,7 @@ void main() async {
     defStore: defStore,
     db: db,
     registry: registry,
+    sync: sync,
   ));
 }
 
@@ -83,6 +95,7 @@ class NovelReaderApp extends StatelessWidget {
   final SourceDefStore defStore;
   final AppDatabase db;
   final SourceRegistry registry;
+  final SyncService sync;
   const NovelReaderApp({
     super.key,
     required this.http,
@@ -91,6 +104,7 @@ class NovelReaderApp extends StatelessWidget {
     required this.defStore,
     required this.db,
     required this.registry,
+    required this.sync,
   });
 
   @override
@@ -102,14 +116,7 @@ class NovelReaderApp extends StatelessWidget {
         Provider<SourceRegistry>.value(value: registry),
         ChangeNotifierProvider<CustomSourceStore>.value(value: customStore),
         ChangeNotifierProvider<SourceDefStore>.value(value: defStore),
-        ChangeNotifierProvider<SyncService>(
-          create: (_) => SyncService(
-            db: db,
-            settings: settings,
-            customStore: customStore,
-            defStore: defStore,
-          )..load(),
-        ),
+        ChangeNotifierProvider<SyncService>.value(value: sync),
         ChangeNotifierProvider<SettingsService>.value(value: settings),
         ChangeNotifierProvider<LibraryService>(
           create: (_) => LibraryService(db, settings)..load(),

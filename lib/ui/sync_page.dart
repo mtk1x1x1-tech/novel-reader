@@ -38,6 +38,23 @@ class _SyncPageState extends State<SyncPage> {
     _pass = TextEditingController(text: s.webdavPassword);
     _syncPass = TextEditingController(text: s.syncPassword);
     _file = TextEditingController(text: s.fileName);
+    // 保險：設定若還沒載入完（少數情況下列表已經建立），載完再把值補進欄位。
+    if (!s.loaded) {
+      s.load().then((_) {
+        if (mounted) _fillFromService();
+      });
+    }
+  }
+
+  /// 把服務裡已載入的設定填回輸入框（只在載入完成後呼叫）。
+  void _fillFromService() {
+    final s = context.read<SyncService>();
+    if (!s.loaded) return;
+    _url.text = s.webdavUrl;
+    _user.text = s.webdavUser;
+    _pass.text = s.webdavPassword;
+    _syncPass.text = s.syncPassword;
+    _file.text = s.fileName;
   }
 
   @override
@@ -142,6 +159,14 @@ class _SyncPageState extends State<SyncPage> {
   @override
   Widget build(BuildContext context) {
     final s = context.watch<SyncService>();
+    if (!s.loaded) {
+      // 設定還沒從磁碟讀完就先不要顯示輸入框：
+      // 空白欄位一旦被存回去，磁碟上的帳密就真的沒了。
+      return Scaffold(
+        appBar: AppBar(title: const Text('雲端同步')),
+        body: const Center(child: CircularProgressIndicator()),
+      );
+    }
     return Scaffold(
       appBar: AppBar(title: const Text('雲端同步')),
       body: ListView(
@@ -155,6 +180,41 @@ class _SyncPageState extends State<SyncPage> {
             style: Theme.of(context).textTheme.bodySmall,
           ),
           const SizedBox(height: 8),
+          if ((s.enabled || s.webdavUrl.trim().isNotEmpty) &&
+              s.syncPassword.trim().isEmpty) ...[
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.errorContainer,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(
+                '同步密碼讀不到（系統更新後加密儲存可能被清掉）。\n'
+                '雲端上的同步檔還在，重新輸入原本的同步密碼即可；'
+                'WebDAV 帳號密碼也請一併確認。',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ),
+            const SizedBox(height: 8),
+          ],
+          if (!s.secretsStored) ...[
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.errorContainer,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(
+                '密碼沒有存進系統的加密儲存，重開 App 後會消失。\n'
+                '請先抄下這組密碼；若每次重開都要重輸，就是系統 Keychain／'
+                'Keystore 不讓這個簽章寫入。',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ),
+            const SizedBox(height: 8),
+          ],
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             value: s.enabled,

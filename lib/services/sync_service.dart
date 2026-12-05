@@ -61,10 +61,21 @@ class SyncService extends ChangeNotifier {
   String lastResult = '';
   bool busy = false;
 
+  /// 密碼是否真的寫進系統加密儲存（false＝重開 App 後會消失）。
+  /// 平台加密儲存會靜默失敗，所以存檔後回讀確認，失敗要讓使用者看見。
+  bool secretsStored = true;
+
+  /// 設定（WebDAV 帳號／密碼、同步密碼）是否已從磁碟讀完。
+  ///
+  /// 在 true 之前**不可**儲存：更新版本後第一次開同步頁時，
+  /// 若 UI 拿到的還是預設空值又按下任何按鈕，就會把已存的帳密蓋成空白。
+  bool loaded = false;
+
   /// 上次合併時的「衝突／差異」說明（F7：讓使用者看見同步對進度做了什麼）
   List<String> lastMergeNotes = [];
 
   Future<void> load() async {
+    if (loaded) return;
     final sp = await SharedPreferences.getInstance();
     enabled = sp.getBool(_kEnabled) ?? false;
     webdavUrl = sp.getString(_kUrl) ?? '';
@@ -83,12 +94,16 @@ class SyncService extends ChangeNotifier {
       await sp.setString(_kDeviceId, deviceId);
     }
     deviceName = Platform.isIOS ? 'iOS 裝置' : (Platform.isAndroid ? 'Android 裝置' : '桌面裝置');
+    loaded = true;
     notifyListeners();
     // 開機時嘗試自動同步（未啟用／未設定時會直接返回）
     autoSyncIfEnabled();
   }
 
   Future<void> saveConfig() async {
+    // 還沒載入完就不寫：否則會用預設空字串把已存的帳號／密碼蓋掉
+    //（更新版本後馬上開同步頁最容易中，磁碟上的設定就真的消失了）。
+    if (!loaded) return;
     final sp = await SharedPreferences.getInstance();
     await sp.setBool(_kEnabled, enabled);
     await sp.setString(_kUrl, webdavUrl);
@@ -97,8 +112,9 @@ class SyncService extends ChangeNotifier {
     await sp.setBool(_kChapters, syncChapters);
     await sp.setBool(_kSettings, syncSettings);
     // 密碼放加密儲存，不放一般偏好設定
-    await TokenStore.write(_kPass, syncPassword);
-    await TokenStore.write(_kWebdavPass, webdavPassword);
+    final okSync = await TokenStore.write(_kPass, syncPassword);
+    final okDav = await TokenStore.write(_kWebdavPass, webdavPassword);
+    secretsStored = okSync && okDav;
     notifyListeners();
   }
 
