@@ -42,6 +42,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # workmanager_apple 0.9.11 用到 BGContinuedProcessingTask（iOS 26 API），
+      # 需要 Xcode 26 的 SDK；macos-15 runner 預設是 Xcode 16.4。
+      - name: 選擇最新版 Xcode（26）
+        run: |
+          XCODE=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          echo "使用 $XCODE"
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
+
       - name: 安裝 Flutter
         uses: subosito/flutter-action@v2
         with:
@@ -78,6 +87,13 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+
+      - name: 選擇最新版 Xcode（26）
+        run: |
+          XCODE=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          echo "使用 $XCODE"
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
 
       - name: 安裝 Flutter
         uses: subosito/flutter-action@v2

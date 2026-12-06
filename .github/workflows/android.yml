@@ -42,20 +42,24 @@ jobs:
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -e
-          mkdir -p android/app
+          # build.gradle.kts 只讀 $HOME/keys/novel-reader/key.properties
+          # （或 NOVEL_KEYSTORE_PROPERTIES 環境變數），金鑰一律放專案之外。
+          KEYS_DIR="$HOME/keys/novel-reader"
+          mkdir -p "$KEYS_DIR"
           if [ -n "$KEYSTORE_BASE64" ]; then
             echo "使用 GitHub Secrets 的正式簽章金鑰"
-            echo "$KEYSTORE_BASE64" | base64 -d > android/app/ci-release.jks
-            printf 'storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=ci-release.jks\n' \
-              "$STORE_PASSWORD" "$KEY_PASSWORD" "$KEY_ALIAS" > android/key.properties
+            echo "$KEYSTORE_BASE64" | base64 -d > "$KEYS_DIR/release.jks"
+            printf 'storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=%s/release.jks\n' \
+              "$STORE_PASSWORD" "$KEY_PASSWORD" "$KEY_ALIAS" "$KEYS_DIR" \
+              > "$KEYS_DIR/key.properties"
           else
             echo "::warning::沒有 ANDROID_KEYSTORE_BASE64，改用臨時金鑰（僅供測試安裝，無法覆蓋正式安裝）"
-            keytool -genkeypair -keystore android/app/ci-release.jks \
+            keytool -genkeypair -keystore "$KEYS_DIR/ci-release.jks" \
               -storepass ci-throwaway -keypass ci-throwaway \
               -alias ci -keyalg RSA -keysize 2048 -validity 3650 \
               -dname "CN=CI Throwaway,O=NovelLab,C=TW" >/dev/null 2>&1
-            printf 'storePassword=ci-throwaway\nkeyPassword=ci-throwaway\nkeyAlias=ci\nstoreFile=ci-release.jks\n' \
-              > android/key.properties
+            printf 'storePassword=ci-throwaway\nkeyPassword=ci-throwaway\nkeyAlias=ci\nstoreFile=%s/ci-release.jks\n' \
+              "$KEYS_DIR" > "$KEYS_DIR/key.properties"
           fi
 
       - run: flutter build apk --release
