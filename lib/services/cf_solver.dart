@@ -44,7 +44,11 @@ class _CfPage extends StatefulWidget {
   State<_CfPage> createState() => _CfPageState();
 }
 
-/// 讀取頁面狀態：標題、可見文字、是否還在驗證頁
+/// 讀取頁面狀態：標題、可見文字、是否還在驗證頁。
+///
+/// `c` 的 selector 清單是 [HttpService.looksLikeCfChallengePage] 的
+/// DOM 版 twin（HTML 字串版）——兩邊加減標記要一起改。
+/// 差別：DOM 版直接 querySelector，不吃 id 屬性的引號格式差異。
 const String _probeJs = r'''
 (() => {
   try {

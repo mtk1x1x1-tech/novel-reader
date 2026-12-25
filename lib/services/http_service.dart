@@ -412,6 +412,11 @@ class HttpService {
 
   /// 頁面內容是否為「Cloudflare 驗證中」畫面。
   /// 只認驗證頁獨有的標記，避免把已通過頁面裡的 CF 腳本誤判。
+  ///
+  /// 這是全 App 唯一的「HTML 內容判定」入口：[HttpService._isCfChallenge]
+  /// 的 403/503 分支、custom_parse 的自訂書源、cf_solver 的 DOM 探針
+  /// （[_probeJs]，本函式的 DOM 版 twin）都以這裡的標記為準。
+  /// 加標記前先想清楚：已通過驗證的頁面會不會也出現該字串？
   static bool looksLikeCfChallengePage(String body) {
     return body.contains('_cf_chl_opt') ||
         body.contains('id="challenge-stage"') ||
@@ -419,6 +424,8 @@ class HttpService {
         body.contains('id="cf-challenge-running"') ||
         body.contains('id="challenge-form"') ||
         body.contains('cf-browser-verification') ||
+        body.contains('challenge-platform') ||
+        body.contains('challenges.cloudflare.com') ||
         body.contains('<title>Just a moment');
   }
 
@@ -433,20 +440,17 @@ class HttpService {
         (b.contains('access denied') && b.contains('cloudflare'));
   }
 
-  /// 判斷是否為 Cloudflare 驗證頁
+  /// 判斷是否為 Cloudflare 驗證頁（HTTP 路徑用）。
+  /// 內容標記統一由 [looksLikeCfChallengePage] 負責；這裡只有兩層：
+  /// 1. 403/503 → 有任何驗證標記就算（狀態碼已是強訊號）
+  /// 2. 其他狀態碼 → 严格 200-only 分支：兩個標記**同時**出現才算。
+  ///    放寬會讓已通過頁面（內嵌 CF 腳本／Turnstile）誤判 → 白開驗證頁。
   static bool _isCfChallenge(int status, String body) {
-    if (status == 403 || status == 503) {
-      if (body.contains('Just a moment') ||
-          body.contains('_cf_chl_opt') ||
-          body.contains('challenge-platform')) {
-        return true;
-      }
-    }
-    if (body.contains('Just a moment...') &&
-        body.contains('challenges.cloudflare.com')) {
+    if ((status == 403 || status == 503) && looksLikeCfChallengePage(body)) {
       return true;
     }
-    return false;
+    return body.contains('Just a moment...') &&
+        body.contains('challenges.cloudflare.com');
   }
 
   void close() => _client.close();
