@@ -260,26 +260,18 @@ class SyncService extends ChangeNotifier {
         utf8.encode(jsonEncode(payload.toJson())), syncPassword);
   }
 
-  /// 匯入一個同步檔（手動）：解密 → 合併 → 套用
-  Future<String> importBytes(Uint8List bytes) async {
+  /// 忙碌狀態包法：busy 守衛＋「…中…」／「…失敗：…」的 lastResult
+  /// 與前後 notifyListeners，匯入與同步兩條流程共用。
+  /// [verb] 是動詞（「匯入」／「同步」），字串組出「匯入中…」「同步失敗：…」
+  Future<String> _runBusy(String verb, Future<String> Function() op) async {
     if (busy) throw Exception('另一個同步操作正在進行中，請稍候');
     busy = true;
-    lastResult = '匯入中…';
+    lastResult = '$verb中…';
     notifyListeners();
     try {
-      final plain = await SyncCrypto.decryptBytes(bytes, syncPassword);
-      final remote = SyncPayload.fromJson(
-          Map<String, Object?>.from(jsonDecode(utf8.decode(plain)) as Map));
-      final local = await buildLocal();
-      lastMergeNotes = _mergeNotes(local, remote);
-      final merged = SyncPayload.merge(local, remote);
-      await apply(merged);
-      final stat = '匯入完成：${remote.books.length} 本書（合併後 ${merged.books.length} 本）';
-      lastResult = stat;
-      lastSyncAt = DateTime.now().millisecondsSinceEpoch;
-      return stat;
+      return await op();
     } catch (e) {
-      lastResult = '匯入失敗：$e';
+      lastResult = '$verb失敗：$e';
       rethrow;
     } finally {
       busy = false;
@@ -287,29 +279,49 @@ class SyncService extends ChangeNotifier {
     }
   }
 
+  /// 解密 → 解析 → 與本機合併（匯入與同步共用的前半段）。
+  /// [local] 由呼叫端先建好傳入（syncNow 要留著算結果文字）。
+  Future<(SyncPayload remote, SyncPayload merged)> _decodeAndMerge(
+      Uint8List bytes, SyncPayload local) async {
+    final plain = await SyncCrypto.decryptBytes(bytes, syncPassword);
+    final remote = SyncPayload.fromJson(
+        Map<String, Object?>.from(jsonDecode(utf8.decode(plain)) as Map));
+    lastMergeNotes = _mergeNotes(local, remote);
+    return (remote, SyncPayload.merge(local, remote));
+  }
+
+  /// 匯入一個同步檔（手動）：解密 → 合併 → 套用
+  Future<String> importBytes(Uint8List bytes) {
+    return _runBusy('匯入', () async {
+      final local = await buildLocal();
+      final (remote, merged) = await _decodeAndMerge(bytes, local);
+      await apply(merged);
+      final stat = '匯入完成：${remote.books.length} 本書（合併後 ${merged.books.length} 本）';
+      lastResult = stat;
+      lastSyncAt = DateTime.now().millisecondsSinceEpoch;
+      return stat;
+    });
+  }
+
   /// 立即同步（WebDAV）：下載 → 解密 → 合併 → 套用 → 重新打包上傳
   Future<String> syncNow() async {
-    if (busy) throw Exception('另一個同步操作正在進行中，請稍候');
+    // 前置檢查放在 busy 之前：沒設定時不碰 busy／lastResult（保留原行為）
     final backend = buildBackend();
     if (backend == null) throw Exception('請先設定 WebDAV 網址');
-    if (syncPassword.trim().isEmpty) throw Exception('請先設定同步密碼（用來加密同步檔）');
+    if (syncPassword.trim().isEmpty) {
+      throw Exception('請先設定同步密碼（用來加密同步檔）');
+    }
 
-    busy = true;
-    lastResult = '同步中…';
-    notifyListeners();
-    try {
+    return _runBusy('同步', () async {
       final local = await buildLocal();
       SyncPayload merged = local;
       var remoteBooks = 0;
 
       final bytes = await backend.download();
       if (bytes != null && bytes.isNotEmpty) {
-        final plain = await SyncCrypto.decryptBytes(bytes, syncPassword);
-        final remote = SyncPayload.fromJson(
-            Map<String, Object?>.from(jsonDecode(utf8.decode(plain)) as Map));
+        final (remote, mergedRemote) = await _decodeAndMerge(bytes, local);
         remoteBooks = remote.books.length;
-        lastMergeNotes = _mergeNotes(local, remote);
-        merged = SyncPayload.merge(local, remote);
+        merged = mergedRemote;
       }
 
       await apply(merged);
@@ -326,13 +338,7 @@ class SyncService extends ChangeNotifier {
       final sp = await SharedPreferences.getInstance();
       await sp.setInt(_kLastAt, lastSyncAt);
       return lastResult;
-    } catch (e) {
-      lastResult = '同步失敗：$e';
-      rethrow;
-    } finally {
-      busy = false;
-      notifyListeners();
-    }
+    });
   }
 
   /// 開機／回到前景時自動同步（有節流，失敗不吵使用者）
