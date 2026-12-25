@@ -255,8 +255,8 @@ class DownloadManager extends ChangeNotifier {
     _cooldownUntil = DateTime.now().add(Duration(seconds: seconds));
     // 再放慢一倍（上限 6 秒／章）
     _gap = Duration(milliseconds: min(6000, _gap.inMilliseconds * 2));
-    state.error = '被網站限流：已自動降速到每 ${(_gap.inMilliseconds / 1000).toStringAsFixed(1)} 秒 1 章，'
-        '$seconds 秒後自動續傳（可手動按續傳立刻重試）';
+    state.error = S.downloadRateLimited(
+        _gap.inMilliseconds / 1000, seconds);
     notifyListeners();
   }
 
@@ -299,7 +299,7 @@ class DownloadManager extends ChangeNotifier {
         state.running = false;
         state.paused = true;
         state.cfBlocked = true;
-        state.error = '需要 Cloudflare 驗證';
+        state.error = S.downloadNeedsCf;
         _paused.add(bookId);
         notifyListeners();
         return;
@@ -312,7 +312,7 @@ class DownloadManager extends ChangeNotifier {
           await Future<void>.delayed(Duration(seconds: 2 + attempt * 2));
         } else {
           state.failed++;
-          state.error = '下載失敗：$e';
+          state.error = S.downloadFailed(e);
           notifyListeners();
           return;
         }

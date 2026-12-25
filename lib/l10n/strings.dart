@@ -103,4 +103,56 @@ class S {
 
   // ---- 同步（F7）----
   static const mergeNotesTitle = '這次同步做了什麼：';
+
+  // ---- services 層：錯誤／通知／CF 驗證／限流 ----
+
+  // guards（錯誤轉換）
+  static const errCfChallenge = '需要 Cloudflare 驗證：請在驗證頁面完成'
+      '「確認您是真人」，通過後會自動返回並繼續。';
+  static String errGeneric(Object e) => '發生錯誤：$e';
+
+  // background_checker（通知）
+  static const notifCfTitle = '需要 Cloudflare 驗證';
+  static const notifCfBody =
+      '打開 App 並開啟該書籍即可完成驗證，之後背景檢查就能順利運作';
+  static String notifUpdateTitle(String title) => '《$title》有更新';
+  static String notifUpdateBody(int added) => '新增 $added 章（點開 App 查看並下載）';
+  static const notifChannelName = '小說更新通知';
+  static const notifChannelDesc = '追蹤的書有新章節時通知';
+
+  // download_manager（限流／錯誤）
+  static String downloadRateLimited(double gapSec, int seconds) =>
+      '被網站限流：已自動降速到每 $gapSec 秒 1 章，'
+      '$seconds 秒後自動續傳（可手動按續傳立刻重試）';
+  static const downloadNeedsCf = '需要 Cloudflare 驗證';
+  static String downloadFailed(Object e) => '下載失敗：$e';
+
+  // cf_solver（驗證頁狀態）
+  static const cfTitle = 'Cloudflare 驗證';
+  static const cfOpening = '正在開啟驗證頁…';
+  static const cfTimeout = '驗證頁載入逾時（20 秒沒有回應）。\n'
+      '可能是網路不穩、網站目前不通，或 App 內建瀏覽器異常。\n'
+      '請按「重新載入」；仍不行 → 設定 → 修復網頁元件；再不行 → 重新安裝 App。';
+  static const cfTimeoutShort = '驗證頁載入逾時（20 秒沒有回應）。\n'
+      '請按「重新載入」；仍不行 → 設定 → 修復網頁元件；再不行 → 重新安裝 App。';
+  static const cfBlocked =
+      '這個網站目前不對這個網路提供內容（Cloudflare 阻擋頁）。\n'
+      '通常是短時間請求太多被暫時限制。請稍後（15～30 分鐘）按「重新載入」，'
+      '或切換網路（WiFi ↔ 行動網路）再試。';
+  static const cfWaiting = '等待驗證通過…';
+  static const cfWaitingHint = '等待驗證通過…（若出現「確認您是真人」請點一下）';
+  static const cfDone = '驗證完成，正在返回…';
+  static const cfNotPassed =
+      '還沒通過：請在頁面中完成「確認您是真人」，或稍等它自動跳轉';
+  static const cfReloading = '重新載入中…';
+  static const cfLoaded = '頁面已載入';
+  static const cfReload = '重新載入';
+  static const cfManualDone = '完成驗證';
+  static const cfAfterPassHint = '通過後會自動返回，不需要手動按按鈕。';
+  static String cfLoadFailed(String description) =>
+      '驗證頁載入失敗：$description\n'
+      '請按「重新載入」；仍不行 → 設定 → 修復網頁元件；'
+      '再不行 → 重新安裝 App。';
+  static String cfPageNote(String note) => '網站原文：'
+      '${note.length > 200 ? '${note.substring(0, 200)}…' : note}';
 }

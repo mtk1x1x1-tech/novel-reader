@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
+import '../l10n/strings.dart';
 import 'http_service.dart';
 import 'web_fetcher.dart';
 
@@ -74,7 +75,7 @@ class _CfPageState extends State<_CfPage> {
   bool _blocked = false;
   bool _loadFailed = false;
   int _elapsed = 0;
-  String _status = '正在開啟驗證頁…';
+  String _status = S.cfOpening;
   String _pageNote = '';
 
   @override
@@ -86,9 +87,7 @@ class _CfPageState extends State<_CfPage> {
       if (!mounted || _loadedOnce || _done) return;
       setState(() {
         _loadFailed = true;
-        _status = '驗證頁載入逾時（20 秒沒有回應）。\n'
-            '可能是網路不穩、網站目前不通，或 App 內建瀏覽器異常。\n'
-            '請按「重新載入」；仍不行 → 設定 → 修復網頁元件；再不行 → 重新安裝 App。';
+        _status = S.cfTimeout;
       });
     });
   }
@@ -135,9 +134,7 @@ class _CfPageState extends State<_CfPage> {
         if (mounted) {
           setState(() {
             _pageNote = text.trim();
-            _status = '這個網站目前不對這個網路提供內容（Cloudflare 阻擋頁）。\n'
-                '通常是短時間請求太多被暫時限制。請稍後（15～30 分鐘）按「重新載入」，'
-                '或切換網路（WiFi ↔ 行動網路）再試。';
+            _status = S.cfBlocked;
           });
         }
         return;
@@ -145,8 +142,8 @@ class _CfPageState extends State<_CfPage> {
 
       // 2) 還在驗證頁
       if (challenge) {
-        if (mounted && _status != '等待驗證通過…') {
-          setState(() => _status = '等待驗證通過…（若出現「確認您是真人」請點一下）');
+        if (mounted && _status != S.cfWaiting) {
+          setState(() => _status = S.cfWaitingHint);
         }
         if (_elapsed > 180000) {
           _poll?.cancel();
@@ -177,7 +174,7 @@ class _CfPageState extends State<_CfPage> {
     if (_done) return;
     _done = true;
     _poll?.cancel();
-    if (mounted) setState(() => _status = '驗證完成，正在返回…');
+    if (mounted) setState(() => _status = S.cfDone);
     try {
       widget.http.markCfVerified(widget.baseUrl);
       final cookies = await CookieManager.instance()
@@ -205,7 +202,7 @@ class _CfPageState extends State<_CfPage> {
       if (p['c'] == true) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content: Text('還沒通過：請在頁面中完成「確認您是真人」，或稍等它自動跳轉'),
+            content: Text(S.cfNotPassed),
           ));
         }
         return;
@@ -221,7 +218,7 @@ class _CfPageState extends State<_CfPage> {
       _loadedOnce = false;
       _elapsed = 0;
       _pageNote = '';
-      _status = '重新載入中…';
+      _status = S.cfReloading;
     });
     _controller?.reload();
     _startPolling();
@@ -230,8 +227,7 @@ class _CfPageState extends State<_CfPage> {
       if (!mounted || _loadedOnce || _done) return;
       setState(() {
         _loadFailed = true;
-        _status = '驗證頁載入逾時（20 秒沒有回應）。\n'
-            '請按「重新載入」；仍不行 → 設定 → 修復網頁元件；再不行 → 重新安裝 App。';
+        _status = S.cfTimeoutShort;
       });
     });
   }
@@ -240,15 +236,15 @@ class _CfPageState extends State<_CfPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Cloudflare 驗證'),
+        title: const Text(S.cfTitle),
         actions: [
           if (_blocked || _loadFailed)
-            TextButton(onPressed: _reload, child: const Text('重新載入'))
+            TextButton(onPressed: _reload, child: const Text(S.cfReload))
           else
-            TextButton(onPressed: _manual, child: const Text('完成驗證')),
+            TextButton(onPressed: _manual, child: const Text(S.cfManualDone)),
           IconButton(
             icon: const Icon(Icons.close),
-            tooltip: '取消',
+            tooltip: S.cancel,
             onPressed: () => Navigator.of(context).pop(false),
           ),
         ],
@@ -267,7 +263,7 @@ class _CfPageState extends State<_CfPage> {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  '通過後會自動返回，不需要手動按按鈕。',
+                  S.cfAfterPassHint,
                   style: Theme.of(context).textTheme.bodySmall,
                   textAlign: TextAlign.center,
                 ),
@@ -278,7 +274,7 @@ class _CfPageState extends State<_CfPage> {
                     width: double.infinity,
                     color: Theme.of(context).colorScheme.surfaceContainerHighest,
                     child: Text(
-                      '網站原文：${_pageNote.length > 200 ? '${_pageNote.substring(0, 200)}…' : _pageNote}',
+                      S.cfPageNote(_pageNote),
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
                   ),
@@ -304,7 +300,7 @@ class _CfPageState extends State<_CfPage> {
                 if (_loadFailed) {
                   setState(() {
                     _loadFailed = false;
-                    _status = '頁面已載入';
+                    _status = S.cfLoaded;
                   });
                 }
                 _startPolling();
@@ -317,9 +313,7 @@ class _CfPageState extends State<_CfPage> {
                   if (mounted) {
                     setState(() {
                       _loadFailed = true;
-                      _status = '驗證頁載入失敗：${error.description}\n'
-                          '請按「重新載入」；仍不行 → 設定 → 修復網頁元件；'
-                          '再不行 → 重新安裝 App。';
+                      _status = S.cfLoadFailed(error.description);
                     });
                   }
                 }

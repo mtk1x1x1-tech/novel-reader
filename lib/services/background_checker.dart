@@ -5,6 +5,7 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:workmanager/workmanager.dart';
 
+import '../l10n/strings.dart';
 import '../models/models.dart';
 import 'bootstrap.dart';
 import 'http_service.dart';
@@ -105,8 +106,8 @@ class BackgroundChecker {
     if (cfBlocked) {
       await _showSimpleNotification(
         id: 999,
-        title: '需要 Cloudflare 驗證',
-        body: '打開 App 並開啟該書籍即可完成驗證，之後背景檢查就能順利運作',
+        title: S.notifCfTitle,
+        body: S.notifCfBody,
       );
     }
   }
@@ -114,8 +115,8 @@ class BackgroundChecker {
   static Future<void> _showNotification(Book b, int added) async {
     await _showSimpleNotification(
       id: b.id!,
-      title: '《${b.title}》有更新',
-      body: '新增 $added 章（點開 App 查看並下載）',
+      title: S.notifUpdateTitle(b.title),
+      body: S.notifUpdateBody(added),
     );
   }
 
@@ -125,8 +126,8 @@ class BackgroundChecker {
       const details = NotificationDetails(
         android: AndroidNotificationDetails(
           channelId,
-          '小說更新通知',
-          channelDescription: '追蹤的書有新章節時通知',
+          S.notifChannelName,
+          channelDescription: S.notifChannelDesc,
           importance: Importance.max,
           priority: Priority.high,
         ),
