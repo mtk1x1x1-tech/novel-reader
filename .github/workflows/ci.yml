@@ -13,6 +13,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # 要最先裝：ubuntu runner 預設沒有 dart，
+      # 後面的編碼檢查（dart tool/check_encoding.dart）依賴它
+      - name: 安裝 Flutter（與本機相同版本）
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+
       # 非 UTF-8 的檔案會讓 flutter build ios 直接崩潰
       # （SwiftPackageManagerGitignoreMigration 讀 .gitignore 時炸掉）
       - name: 檢查文字檔編碼
@@ -28,13 +37,6 @@ jobs:
             echo "::error::版本不一致：pubspec=$pv、app_info=$av —— 交付前請同步更新 lib/app_info.dart"
             exit 1
           fi
-
-      - name: 安裝 Flutter（與本機相同版本）
-        uses: subosito/flutter-action@v2
-        with:
-          flutter-version: '3.47.7'
-          channel: stable
-          cache: true
 
       - run: flutter pub get
       - run: flutter analyze
