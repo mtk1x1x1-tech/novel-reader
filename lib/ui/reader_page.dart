@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_tts/flutter_tts.dart';
 import 'package:provider/provider.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
@@ -9,6 +8,7 @@ import '../models/models.dart';
 import '../services/db.dart';
 import '../services/library_service.dart';
 import '../services/settings.dart';
+import '../services/tts_controller.dart';
 import '../sources/source_registry.dart';
 import 'guards.dart';
 
@@ -48,10 +48,9 @@ class _ReaderPageState extends State<ReaderPage> {
   static const _autoNames = ['慢', '中', '快'];
 
   // ---- TTS 朗讀 ----
-  FlutterTts? _tts;
-  bool _ttsSpeaking = false;
-  int _ttsParaIdx = -1;
-  int? _ttsStartOverride; // 指定從第幾段開始朗讀
+  // 引擎與播放狀態在 TtsController（services/tts_controller.dart）；
+  // 這裡只持有它＋段落 keys（高亮與滾動定位共用同一個 list）
+  late final TtsController _ttsCtl;
   final List<GlobalKey> _paraKeys = [];
 
   LibraryService get _library => context.read<LibraryService>();
@@ -82,6 +81,19 @@ class _ReaderPageState extends State<ReaderPage> {
   void initState() {
     super.initState();
     _idx = widget.initialIndex;
+    _ttsCtl = TtsController(
+      settings: _settings,
+      paraKeys: _paraKeys,
+      onChapterDone: () {
+        if (mounted) {
+          ScaffoldMessenger.of(context)
+              .showSnackBar(const SnackBar(content: Text('本章朗讀完畢')));
+        }
+      },
+    );
+    _ttsCtl.addListener(() {
+      if (mounted) setState(() {});
+    });
     _scroll.addListener(_onScroll);
     _loadChapter(_idx);
     // 螢幕常亮
@@ -93,7 +105,7 @@ class _ReaderPageState extends State<ReaderPage> {
   @override
   void dispose() {
     _stopAutoScroll();
-    _stopTts();
+    _ttsCtl.dispose();
     _saveTimer?.cancel();
     _scroll.dispose();
     WakelockPlus.disable();
@@ -122,7 +134,7 @@ class _ReaderPageState extends State<ReaderPage> {
   Future<void> _loadChapter(int idx) async {
     if (idx < 0 || idx >= widget.chapters.length) return;
     _stopAutoScroll();
-    _stopTts();
+    _ttsCtl.stop();
     setState(() {
       _loading = true;
       _error = null;
@@ -149,6 +161,7 @@ class _ReaderPageState extends State<ReaderPage> {
       for (var i = 0; i < paras.length; i++) {
         _paraKeys.add(GlobalKey());
       }
+      _ttsCtl.paragraphs = paras;
       setState(() => _content = ChapterContent(title: ch.title, paragraphs: paras));
       // 開啟時定位：新章跳頂；續讀同章回到上次位置
       final restore = (idx == widget.initialIndex && widget.book.lastChapterIndex == idx)
@@ -300,160 +313,12 @@ class _ReaderPageState extends State<ReaderPage> {
     if (mounted) setState(() { _autoSpeed = 0; _autoLevel = 0; });
   }
 
-  // ================= TTS 朗讀 =================
-
-  bool _ttsInitialized = false;
-
-  Future<FlutterTts> _ensureTts() async {
-    final tts = _tts ??= FlutterTts();
-    if (!_ttsInitialized) {
-      _ttsInitialized = true;
-      try {
-        if (await tts.isLanguageAvailable('zh-TW')) {
-          await tts.setLanguage('zh-TW');
-        } else if (await tts.isLanguageAvailable('zh-CN')) {
-          await tts.setLanguage('zh-CN');
-        }
-      } catch (_) {}
-      await tts.setSpeechRate(_settings.ttsRate);
-      await tts.awaitSpeakCompletion(false);
-      // 記錄發聲進度 → 用來判斷引擎是否卡住
-      tts.setProgressHandler((text, start, end, word) {
-        _ttsProgressSeen = true;
-        _ttsLastSignal = DateTime.now();
-      });
-      // 套用使用者選過的語音（沒選則用系統預設）
-      final vName = _settings.ttsVoiceName;
-      if (vName != null && vName.isNotEmpty) {
-        try {
-          await tts.setVoice({
-            'name': vName,
-            'locale': (_settings.ttsVoiceLocale?.isNotEmpty ?? false)
-                ? _settings.ttsVoiceLocale!
-                : 'zh-TW',
-          });
-        } catch (_) {}
-      }
-    }
-    return tts;
-  }
-
-  /// 目前閱讀到的段落（依捲動位置）
-  int _currentParagraphIndex() {
-    for (var i = 0; i < _paraKeys.length; i++) {
-      final box = _paraKeys[i].currentContext?.findRenderObject();
-      if (box is RenderBox) {
-        final top = box.localToGlobal(Offset.zero).dy;
-        if (top > 72) return i;
-      }
-    }
-    // 都在視窗外（多半是章尾）→ 回最後一個
-    var last = 0;
-    for (var i = 0; i < _paraKeys.length; i++) {
-      if (_paraKeys[i].currentContext != null) last = i;
-    }
-    return last;
-  }
-
-  int _ttsGen = 0; // 朗讀世代：換代後舊回呼一律作廢
-  Timer? _ttsWatchdog;
-  bool _ttsProgressSeen = false;
-  DateTime _ttsLastSignal = DateTime.now();
-
-  Future<void> _toggleTts() async {
-    if (_ttsSpeaking) {
-      _stopTts();
-      return;
-    }
-    final content = _content;
-    if (content == null || content.paragraphs.isEmpty) return;
-    final tts = await _ensureTts();
-    final start = _ttsStartOverride ??
-        (_ttsParaIdx >= 0 ? _ttsParaIdx : _currentParagraphIndex());
-    _ttsStartOverride = null;
-
-    final gen = ++_ttsGen;
-    _ttsSpeaking = true;
-    _ttsProgressSeen = false;
-    _ttsLastSignal = DateTime.now();
-    setState(() {});
-
-    // 唸完一段就自動接下段（不依賴 await 回來）
-    tts.setCompletionHandler(() {
-      if (!mounted || gen != _ttsGen || !_ttsSpeaking) return;
-      final next = _ttsParaIdx + 1;
-      if (next < content.paragraphs.length) {
-        _speakPara(next, gen);
-      } else {
-        _finishTts();
-      }
-    });
-    tts.setErrorHandler((_) {
-      if (!mounted || gen != _ttsGen || !_ttsSpeaking) return;
-      final next = _ttsParaIdx + 1;
-      if (next < content.paragraphs.length) {
-        _speakPara(next, gen); // 單段失敗就跳過，不中斷整章
-      } else {
-        _finishTts();
-      }
-    });
-    tts.setCancelHandler(() {});
-
-    // 停滯偵測：引擎有回報進度卻停住 6 秒 → 視為卡住，跳下一段
-    _ttsWatchdog?.cancel();
-    _ttsWatchdog = Timer.periodic(const Duration(seconds: 2), (_) {
-      if (!mounted || gen != _ttsGen || !_ttsSpeaking) return;
-      if (!_ttsProgressSeen) return;
-      if (DateTime.now().difference(_ttsLastSignal).inSeconds < 6) return;
-      _ttsLastSignal = DateTime.now();
-      final next = _ttsParaIdx + 1;
-      if (next < content.paragraphs.length) {
-        _speakPara(next, gen);
-      } else {
-        _finishTts();
-      }
-    });
-
-    _speakPara(start, gen);
-  }
-
-  /// 唸第 i 段（gen 不符代表已被新一輪取代）
-  void _speakPara(int i, int gen) {
-    if (!mounted || gen != _ttsGen || !_ttsSpeaking) return;
-    final content = _content;
-    if (content == null || i < 0 || i >= content.paragraphs.length) return;
-    _ttsLastSignal = DateTime.now();
-    setState(() => _ttsParaIdx = i);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      final ctx = i < _paraKeys.length ? _paraKeys[i].currentContext : null;
-      if (ctx != null) {
-        Scrollable.ensureVisible(ctx,
-            alignment: 0.3, duration: const Duration(milliseconds: 200));
-      }
-    });
-    _tts?.speak(content.paragraphs[i]);
-  }
-
-  void _finishTts() {
-    _ttsWatchdog?.cancel();
-    _ttsSpeaking = false;
-    if (!mounted) return;
-    setState(() => _ttsParaIdx = -1);
-    ScaffoldMessenger.of(context)
-        .showSnackBar(const SnackBar(content: Text('本章朗讀完畢')));
-  }
-
-  void _stopTts() {
-    _ttsGen++; // 作廢所有等待中的回呼
-    _ttsWatchdog?.cancel();
-    _ttsSpeaking = false;
-    _tts?.stop();
-    if (mounted) setState(() => _ttsParaIdx = -1);
-  }
+  // ================= TTS 設定／選聲 UI =================
+  // （引擎與播放狀態在 TtsController；這裡只留 dialog／bottom sheet）
 
   /// 朗讀設定：聲音、語速、起點
   Future<void> _showTtsSettings() async {
-    final tts = await _ensureTts();
+    final tts = await _ttsCtl.ensureTts();
     if (!mounted) return;
     const rates = <double>[0.3, 0.45, 0.6, 0.8, 1.0];
     const labels = <String>['慢', '正常', '快', '很快', '最快'];
@@ -537,20 +402,10 @@ class _ReaderPageState extends State<ReaderPage> {
     if (action == 'voice') {
       await _showVoicePicker();
     } else if (action == 'head') {
-      await _speakFromPara(0);
+      await _ttsCtl.speakFrom(0);
     } else if (action == 'here') {
-      await _speakFromPara(_currentParagraphIndex());
+      await _ttsCtl.speakFrom(_ttsCtl.currentParagraphIndex());
     }
-  }
-
-  /// 從指定段落開始朗讀（會先停止目前朗讀）
-  Future<void> _speakFromPara(int index) async {
-    if (_ttsSpeaking) {
-      _stopTts();
-      await Future<void>.delayed(const Duration(milliseconds: 150));
-    }
-    _ttsStartOverride = index;
-    await _toggleTts();
   }
 
   /// 長按段落 → 指定朗讀起點
@@ -573,107 +428,12 @@ class _ReaderPageState extends State<ReaderPage> {
         ),
       ),
     );
-    if (ok == true) await _speakFromPara(i);
-  }
-
-  /// 系統可用語音（第一次開啟選單時載入）
-  List<Map<String, String>> _voices = [];
-  bool _loadingVoices = false;
-
-  static const Map<String, String> _localeNames = {
-    'zh': '中文',
-    'zh-tw': '中文（台灣）',
-    'zh-hk': '中文（香港）',
-    'zh-mo': '中文（澳門）',
-    'zh-cn': '中文（中國）',
-    'zh-sg': '中文（新加坡）',
-    'en': '英語',
-    'en-us': '英語（美國）',
-    'en-gb': '英語（英國）',
-    'ja': '日語',
-    'ko': '韓語',
-    'fr': '法語',
-    'de': '德語',
-    'es': '西班牙語',
-    'it': '義大利語',
-    'ru': '俄語',
-    'pt': '葡萄牙語',
-    'th': '泰語',
-    'vi': '越南語',
-    'id': '印尼語',
-    'ms': '馬來語',
-    'ar': '阿拉伯語',
-    'hi': '印地語',
-  };
-
-  /// 語系代碼 → 中文名稱
-  String _localeLabel(String locale) {
-    final l = locale.toLowerCase().replaceAll('_', '-').trim();
-    if (l.isEmpty) return '未知語系';
-    final exact = _localeNames[l];
-    if (exact != null) return exact;
-    final lang = l.split('-').first;
-    return _localeNames[lang] ?? locale;
-  }
-
-  /// 從語音名稱猜性別（引擎有標示才有）
-  String? _genderHint(String name) {
-    final n = name.toLowerCase();
-    if (n.contains('female')) return '女聲';
-    if (n.contains('male')) return '男聲';
-    return null;
-  }
-
-  /// 單獨試聽某個語音（不會存入設定）
-  Future<void> _auditionVoice(Map<String, String> v) async {
-    final tts = await _ensureTts();
-    if (_ttsSpeaking) _stopTts();
-    try {
-      await tts.setVoice(v);
-      await Future<void>.delayed(const Duration(milliseconds: 150));
-      await tts.speak('你好，我是${v['label'] ?? ''}。');
-    } catch (_) {}
+    if (ok == true) await _ttsCtl.speakFrom(i);
   }
 
   /// 更換朗讀聲音
   Future<void> _showVoicePicker() async {
-    final tts = await _ensureTts();
-    if (_voices.isEmpty && !_loadingVoices) {
-      _loadingVoices = true;
-      try {
-        final raw = await tts.getVoices;
-        if (raw is List) {
-          final list = <Map<String, String>>[];
-          for (final v in raw) {
-            if (v is Map) {
-              final name = '${v['name'] ?? ''}';
-              if (name.isEmpty) continue;
-              list.add({'name': name, 'locale': '${v['locale'] ?? ''}'});
-            }
-          }
-          // 中文語音排前面，其餘按語系排序
-          list.sort((a, b) {
-            final az = (a['locale'] ?? '').toLowerCase().startsWith('zh') ? 0 : 1;
-            final bz = (b['locale'] ?? '').toLowerCase().startsWith('zh') ? 0 : 1;
-            if (az != bz) return az - bz;
-            final lc = (a['locale'] ?? '').compareTo(b['locale'] ?? '');
-            return lc != 0 ? lc : (a['name'] ?? '').compareTo(b['name'] ?? '');
-          });
-          // 產生中文顯示名稱（同名者加 #編號）
-          final counts = <String, int>{};
-          for (final v in list) {
-            final base = _localeLabel(v['locale'] ?? '');
-            final g = _genderHint(v['name'] ?? '');
-            final title = g == null ? base : '$base・$g';
-            final n = (counts[title] ?? 0) + 1;
-            counts[title] = n;
-            v['label'] = n == 1 ? title : '$title #$n';
-          }
-          _voices = list;
-        }
-      } catch (_) {}
-      _loadingVoices = false;
-    }
+    final voices = await _ttsCtl.loadVoices();
     if (!mounted) return;
 
     final picked = await showModalBottomSheet<Map<String, String>?>(
@@ -697,7 +457,7 @@ class _ReaderPageState extends State<ReaderPage> {
                 ],
               ),
             ),
-            if (_voices.isEmpty)
+            if (voices.isEmpty)
               const Padding(
                 padding: EdgeInsets.all(24),
                 child: Text('系統沒有回報可用語音（可到手機設定安裝語音資料）'),
@@ -706,9 +466,9 @@ class _ReaderPageState extends State<ReaderPage> {
               Flexible(
                 child: ListView.builder(
                   shrinkWrap: true,
-                  itemCount: _voices.length,
+                  itemCount: voices.length,
                   itemBuilder: (c, i) {
-                    final v = _voices[i];
+                    final v = voices[i];
                     final sel = v['name'] == _settings.ttsVoiceName;
                     return ListTile(
                       dense: true,
@@ -734,7 +494,7 @@ class _ReaderPageState extends State<ReaderPage> {
                             tooltip: '試聽',
                             visualDensity: VisualDensity.compact,
                             icon: const Icon(Icons.volume_up_outlined, size: 20),
-                            onPressed: () => _auditionVoice(v),
+                            onPressed: () => _ttsCtl.auditionVoice(v),
                           ),
                           if (sel) const Icon(Icons.check, size: 18),
                         ],
@@ -757,27 +517,12 @@ class _ReaderPageState extends State<ReaderPage> {
     );
     if (picked == null || !mounted) {
       // 取消了（可能剛才試聽過）→ 還原成已儲存的語音
-      final saved = _settings.ttsVoiceName;
-      if (saved != null && saved.isNotEmpty) {
-        try {
-          await tts.setVoice({
-            'name': saved,
-            'locale': (_settings.ttsVoiceLocale?.isNotEmpty ?? false)
-                ? _settings.ttsVoiceLocale!
-                : 'zh-TW',
-          });
-        } catch (_) {}
-      }
+      await _ttsCtl.restoreSavedVoice();
       return;
     }
 
     if (picked.isEmpty) {
-      await _settings.setTtsVoice(null, null);
-      try {
-        if (await tts.isLanguageAvailable('zh-TW')) {
-          await tts.setLanguage('zh-TW');
-        }
-      } catch (_) {}
+      await _ttsCtl.applyDefaultVoice();
       if (mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(const SnackBar(content: Text('已改用系統預設語音')));
@@ -785,16 +530,7 @@ class _ReaderPageState extends State<ReaderPage> {
       return;
     }
 
-    await _settings.setTtsVoice(picked['name'], picked['locale']);
-    try {
-      await tts.setVoice(picked);
-    } catch (_) {}
-    // 試聽
-    if (_ttsSpeaking) _stopTts();
-    await Future<void>.delayed(const Duration(milliseconds: 250));
-    try {
-      await tts.speak('你好，這是目前的朗讀聲音。');
-    } catch (_) {}
+    await _ttsCtl.applyVoice(picked);
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text('已切換：${picked['label'] ?? picked['name']}')));
@@ -955,25 +691,25 @@ class _ReaderPageState extends State<ReaderPage> {
                             ),
                             // 朗讀主按鍵（圓形、明顯）
                             Tooltip(
-                              message: _ttsSpeaking
+                              message: _ttsCtl.speaking
                                   ? '停止朗讀'
                                   : '從目前段落開始朗讀',
                               child: Material(
-                                color: _ttsSpeaking
+                                color: _ttsCtl.speaking
                                     ? const Color(0xFFD32F2F)
                                     : theme.fg.withValues(alpha: 0.12),
                                 shape: const CircleBorder(),
                                 child: InkWell(
                                   customBorder: const CircleBorder(),
-                                  onTap: _toggleTts,
+                                  onTap: _ttsCtl.toggle,
                                   child: Padding(
                                     padding: const EdgeInsets.all(9),
                                     child: Icon(
-                                      _ttsSpeaking
+                                      _ttsCtl.speaking
                                           ? Icons.stop
                                           : Icons.play_arrow,
                                       size: 22,
-                                      color: _ttsSpeaking
+                                      color: _ttsCtl.speaking
                                           ? Colors.white
                                           : theme.fg,
                                     ),
@@ -1037,7 +773,7 @@ class _ReaderPageState extends State<ReaderPage> {
               ),
             ),
             // 朗讀中（工具列收起時）顯示浮動停止鍵
-            if (_ttsSpeaking && !_barsVisible)
+            if (_ttsCtl.speaking && !_barsVisible)
               Positioned(
                 bottom: 28,
                 left: 0,
@@ -1048,7 +784,7 @@ class _ReaderPageState extends State<ReaderPage> {
                     borderRadius: BorderRadius.circular(24),
                     child: InkWell(
                       borderRadius: BorderRadius.circular(24),
-                      onTap: _stopTts,
+                      onTap: _ttsCtl.stop,
                       child: const Padding(
                         padding:
                             EdgeInsets.symmetric(horizontal: 16, vertical: 10),
@@ -1114,7 +850,7 @@ class _ReaderPageState extends State<ReaderPage> {
       for (var i = 0; i < content.paragraphs.length; i++)
         Container(
           key: _paraKeys[i],
-          color: i == _ttsParaIdx ? fg.withValues(alpha: 0.12) : null,
+          color: i == _ttsCtl.paraIdx ? fg.withValues(alpha: 0.12) : null,
           padding: const EdgeInsets.only(bottom: 10),
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
