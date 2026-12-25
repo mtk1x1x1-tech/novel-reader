@@ -30,4 +30,10 @@ void main() {
     final out = cleanParagraphs(raw);
     expect(out, ['真正的段落']);
   });
+
+  test('站方專屬水印字串經 extraJunk 過濾（不傳則保留）', () {
+    const raw = '真正的段落<br/>宙斯小說網出品<br/>zhswx.com 章節內容';
+    expect(cleanParagraphs(raw), ['真正的段落', '宙斯小說網出品', 'zhswx.com 章節內容']);
+    expect(cleanParagraphs(raw, extraJunk: const ['宙斯小說', 'zhswx.com']), ['真正的段落']);
+  });
 }

@@ -11,6 +11,10 @@ import 'source_utils.dart';
 class ZhswxSource implements NovelSource {
   static const String base = 'https://tw.zhswx.com';
 
+  /// 本站專屬水印字串（站名＋網域）：經 finishChapter 傳入，
+  /// 不再混進 clean.dart 的通用詞彙表
+  static const List<String> _junkKeywords = ['宙斯小說', 'zhswx.com'];
+
   final HttpService _http;
   ZhswxSource(this._http);
 
@@ -170,7 +174,9 @@ class ZhswxSource implements NovelSource {
       }
     }
     return finishChapter(content,
-        title: title, missingMessage: '找不到章節內容（版面可能變更）');
+        title: title,
+        missingMessage: '找不到章節內容（版面可能變更）',
+        extraJunk: _junkKeywords);
   }
 
   /// 網域必須「正好是」zhswx.com 或其子網域

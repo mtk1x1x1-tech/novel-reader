@@ -26,6 +26,7 @@ String resolveHref(String base, String href) =>
 /// - [missingMessage]：container 與 rawHtml 都為 null 時，用它擲 [FetchException]
 /// - [emptyMessage]：清洗後段落為空時，用它擲 [FetchException]；null = 不檢查
 /// - [titleFallback]：[title] 為空時改用的標題
+/// - [extraJunk]：書源專屬的水印字串（透傳給 [cleanParagraphs]）
 ChapterContent finishChapter(
   dom.Element? container, {
   required String title,
@@ -34,6 +35,7 @@ ChapterContent finishChapter(
   String? emptyMessage,
   List<String> stripSelectors = const [],
   String titleFallback = '',
+  List<String> extraJunk = const [],
 }) {
   if (container == null && rawHtml == null) {
     if (missingMessage != null) throw FetchException(missingMessage);
@@ -45,7 +47,8 @@ ChapterContent finishChapter(
       }
     }
   }
-  final paragraphs = cleanParagraphs(rawHtml ?? container?.innerHtml ?? '');
+  final paragraphs =
+      cleanParagraphs(rawHtml ?? container?.innerHtml ?? '', extraJunk: extraJunk);
   dropTitleParagraph(paragraphs, title);
   if (paragraphs.isEmpty && emptyMessage != null) {
     throw FetchException(emptyMessage);

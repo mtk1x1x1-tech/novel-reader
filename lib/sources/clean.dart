@@ -2,7 +2,10 @@ import 'package:html/parser.dart' as html_parser;
 
 /// 內文清潔：把章節內的 HTML 轉成乾淨的段落列表
 /// （去除廣告、浮水印、報錯連結、簡體站水印行等）
-List<String> cleanParagraphs(String innerHtml) {
+///
+/// [extraJunk]：書源專屬的水印字串（例如某站的「站名＋網域」），
+/// 只對這次清洗生效；通用浮水印詞彙留在 [_junkKeywords]。
+List<String> cleanParagraphs(String innerHtml, {List<String> extraJunk = const []}) {
   var s = innerHtml
       .replaceAll(RegExp(r'<script[\s\S]*?</script>', caseSensitive: false), '')
       .replaceAll(RegExp(r'<style[\s\S]*?</style>', caseSensitive: false), '');
@@ -19,7 +22,7 @@ List<String> cleanParagraphs(String innerHtml) {
         .replaceAll('\u3000', ' ')
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
-    if (_isJunk(text)) continue;
+    if (_isJunk(text, extraJunk)) continue;
     out.add(text);
   }
   return out;
@@ -38,6 +41,9 @@ void dropTitleParagraph(List<String> paragraphs, String title) {
   }
 }
 
+/// 通用浮水印／廣告詞彙（各站常見）。
+/// 站方專屬字串（某站的「站名＋網域」）不放這裡，由該書源經
+/// [cleanParagraphs] 的 extraJunk 參數傳入。
 const _junkKeywords = [
   '全網首發',
   '請記住',
@@ -49,15 +55,16 @@ const _junkKeywords = [
   '最新章節盡在',
   '請收藏本站',
   '加入書籤',
-  '宙斯小說',
-  'zhswx.com',
 ];
 
-bool _isJunk(String text) {
+bool _isJunk(String text, List<String> extraJunk) {
   if (text.isEmpty) return true;
   final trimmed = text.replaceAll(RegExp(r'[\s()（）]+'), '');
   if (trimmed == '本章完' || trimmed == '完') return true;
   for (final k in _junkKeywords) {
+    if (text.contains(k)) return true;
+  }
+  for (final k in extraJunk) {
     if (text.contains(k)) return true;
   }
   return _hasFancyRunes(text);
