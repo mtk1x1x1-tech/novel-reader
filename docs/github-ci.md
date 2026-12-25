@@ -81,7 +81,7 @@ git push -u origin main
 |---|---|---|
 | **CI (analyze + test)** | 每次 push / PR | 只做品質關卡（編碼檢查＋版本一致＋`flutter analyze`＋`flutter test`），不產檔 |
 | **Android APK** | push 到 main（動到 lib/android/pubspec）或手動 | `novel-reader-apk`（`app-release.apk`）|
-| **iOS build** | push 到 main（動到 lib/ios/pubspec）或手動 | `iOS-unsigned-app`（`Runner-unsigned.zip`）；有簽章 secrets 時再加 `iOS-ipa` 並上傳 TestFlight |
+| **iOS build** | push 到 main（動到 lib/ios/pubspec/ios.yml）或手動 | `iOS-unsigned-app`（`Runner-unsigned.zip`）＋`novel-reader-ipa`（`novel-reader.ipa`，Payload 結構直接側載、Release 輸入）；有簽章 secrets 時再加 `iOS-ipa` 並上傳 TestFlight |
 
 產物在這裡下載：repo → **Actions** → 選一次執行 → 頁面下方 **Artifacts**。
 
@@ -89,9 +89,11 @@ git push -u origin main
 
 ## 4. 在 iPhone 上安裝
 
-### A. 免費路線（未簽章 `.app` + Sideloadly）
-1. 下載 Actions 的 `iOS-unsigned-app`，解壓得到 `Runner.app`
-2. 把 `Runner.app` 打包成 zip，用電腦上的 **Sideloadly**（Windows 可用）選擇該 zip、輸入你的 Apple ID → 安裝到 iPhone
+### A. 免費路線（未簽章 + Sideloadly）
+1. 下載 Actions 產物（二選一）：
+   - `novel-reader-ipa`：`novel-reader.ipa` 直接拖進 Sideloadly（最快）
+   - `iOS-unsigned-app`：解壓得到 `Runner.app` → 把 `Runner.app` 打包成 zip → Sideloadly 選該 zip
+2. 輸入你的 Apple ID → 安裝到 iPhone
 3. 手機設定 → 一般 → VPN與裝置管理 → 信任你的開發者憑證
 4. **7 天後要再簽一次**（免費帳號限制）
 
@@ -125,8 +127,9 @@ git push -u origin main
 
 > **Codemagic（2026-12 退役）**：曾是 GitHub 帳號停用時的替代建置平台
 > （`codemagic.yaml` 四個 workflow）。現已退役——GitHub Actions 是唯一 CI；
-> iOS 產物從 `iOS-unsigned-app` artifact 下載（內容就是 `Runner-unsigned.zip`），
-> 正是 `tool/make_ipa.ps1` 的輸入。
+> iOS 產物直接從 artifact 下載：`novel-reader-ipa`（`novel-reader.ipa`，
+> Payload 結構、直接側載）與 `iOS-unsigned-app`（`Runner-unsigned.zip`）。
+> `tool/make_ipa.ps1`（本機把 zip 轉 .ipa）退居備用。
 
 ### 把 repo 帶去別的服務
 

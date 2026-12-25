@@ -2,10 +2,12 @@ name: iOS build
 
 # 用 GitHub 的 macOS runner 編譯 iOS（不需要自己有 Mac）
 #
-# 兩種產物：
+# 三種產物：
 #   1) iOS-unsigned-app：未簽章的 Runner.app（.zip）→ 用 Sideloadly/AltStore 之類工具
 #      搭配自己的 Apple ID 簽名後安裝（免費 Apple ID 也可以，但憑證 7 天要重簽）
-#   2) iOS-ipa：若有設定簽章 secrets，會建置 IPA 並上傳 TestFlight
+#   2) novel-reader-ipa：同樣內容但已是 Payload/ 結構的 .ipa，直接側載、
+#      也是 GitHub Release 的輸入（本機 make_ipa.ps1 轉包退居備用）
+#   3) iOS-ipa：若有設定簽章 secrets，會建置 IPA 並上傳 TestFlight
 #      （需要付費 Apple Developer Program：$99/年）
 on:
   workflow_dispatch:
@@ -17,6 +19,7 @@ on:
       - 'assets/**'
       - 'pubspec.yaml'
       - 'pubspec.lock'
+      - '.github/workflows/ios.yml'
 
 jobs:
   # 先檢查有沒有設定簽章 secrets（用來決定要不要跑 TestFlight 那條）
@@ -68,17 +71,29 @@ jobs:
       - name: 建置 iOS（未簽章）
         run: flutter build ios --release --no-codesign
 
-      - name: 打包 .app
+      - name: 打包 .app 與 .ipa
         run: |
           cd build/ios/iphoneos
           zip -qry Runner-unsigned.zip Runner.app
-          ls -lh Runner-unsigned.zip
+          # .ipa＝Payload/Runner.app 的標準 zip；macOS 的 zip 保留執行位，
+          # 不用再經本機 tool/make_ipa.ps1 轉包
+          mkdir -p _stage/Payload
+          cp -r Runner.app _stage/Payload/
+          (cd _stage && zip -qry ../novel-reader.ipa Payload)
+          ls -lh Runner-unsigned.zip novel-reader.ipa
 
       - name: 上傳未簽章 App
         uses: actions/upload-artifact@v4
         with:
           name: iOS-unsigned-app
           path: build/ios/iphoneos/Runner-unsigned.zip
+          if-no-files-found: error
+
+      - name: 上傳 .ipa（Release 輸入）
+        uses: actions/upload-artifact@v4
+        with:
+          name: novel-reader-ipa
+          path: build/ios/iphoneos/novel-reader.ipa
           if-no-files-found: error
 
   ipa-testflight:
