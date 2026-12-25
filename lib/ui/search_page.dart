@@ -21,6 +21,9 @@ class SearchPage extends StatefulWidget {
 }
 
 class _SearchPageState extends State<SearchPage> {
+  /// SegmentedButton 的「全部書源」代表值（不是真的書源 id）
+  static const String _kAll = '__all__';
+
   final _keywordCtrl = TextEditingController();
   final _urlCtrl = TextEditingController();
 
@@ -31,6 +34,14 @@ class _SearchPageState extends State<SearchPage> {
   List<SearchResultItem> _results = [];
   bool _loading = false;
   String? _error;
+
+  // ---- 多源搜尋（全部書源模式）----
+  /// sourceId -> 結果（依完成順插入：先回來先顯示，不等最慢的）
+  final Map<String, List<SearchResultItem>> _multiResults = {};
+  final Map<String, String> _multiErrors = {};
+  final Set<String> _multiPending = {};
+
+  bool get _isAll => _sourceId == _kAll;
 
   @override
   void initState() {
@@ -58,6 +69,8 @@ class _SearchPageState extends State<SearchPage> {
   /// 分頁被切過來時：沒資料就抓第一個榜，上次失敗就重試同一個榜
   void _onActivated() {
     if (_loading) return;
+    // 全部書源模式：沒有榜可載，直接留在原畫面
+    if (_isAll) return;
     // 目前選的書源若已被隱藏（書源管理刪除）→ 換成第一個可用書源
     final all = context.read<SourceRegistry>().all;
     if (all.isEmpty) return;
@@ -124,6 +137,10 @@ class _SearchPageState extends State<SearchPage> {
   Future<void> _doSearch() async {
     final kw = _keywordCtrl.text.trim();
     if (kw.isEmpty) return;
+    if (_isAll) {
+      await _doSearchAll(kw);
+      return;
+    }
     setState(() {
       _board = null; // 清除排行榜選取
       _loading = true;
@@ -140,6 +157,42 @@ class _SearchPageState extends State<SearchPage> {
     } finally {
       if (mounted) setState(() => _loading = false);
     }
+  }
+
+  /// 全部書源：同一關鍵字平行搜全部書源。
+  /// - 逐源獨立 try/catch：某源掛掉（含 Cloudflare 驗證）只標註該源，
+  ///   不中斷其他源，也不跳驗證頁（一次跳五張驗證頁會互相蓋掉）
+  /// - 先到先顯示：每源回來就 setState 一次，不等最慢的
+  Future<void> _doSearchAll(String kw) async {
+    final sources = context.read<SourceRegistry>().all;
+    setState(() {
+      _board = null;
+      _loading = true;
+      _error = null;
+      _results = [];
+      _multiResults.clear();
+      _multiErrors.clear();
+      _multiPending
+        ..clear()
+        ..addAll(sources.map((s) => s.id));
+    });
+    await Future.wait(sources.map((s) async {
+      try {
+        final items = await s.search(kw);
+        if (!mounted) return;
+        setState(() {
+          _multiPending.remove(s.id);
+          if (items.isNotEmpty) _multiResults[s.id] = items;
+        });
+      } catch (e) {
+        if (!mounted) return;
+        setState(() {
+          _multiPending.remove(s.id);
+          _multiErrors[s.id] = errMsg(e);
+        });
+      }
+    }));
+    if (mounted) setState(() => _loading = false);
   }
 
   void _openUrl() {
@@ -173,7 +226,7 @@ class _SearchPageState extends State<SearchPage> {
   Widget build(BuildContext context) {
     final sources = context.read<SourceRegistry>().all;
     final settings = context.watch<SettingsService>();
-    final boards = _source.boards;
+    final boards = _isAll ? <RankingBoard>[] : _source.boards;
 
     if (sources.isEmpty) {
       return const Center(
@@ -192,6 +245,7 @@ class _SearchPageState extends State<SearchPage> {
       children: [
         SegmentedButton<String>(
           segments: [
+            const ButtonSegment(value: _kAll, label: Text('全部')),
             for (final s in sources)
               ButtonSegment(
                 value: s.id,
@@ -212,7 +266,8 @@ class _SearchPageState extends State<SearchPage> {
               _results = [];
               _error = null;
             });
-            _loadFirstBoard();
+            // 全部書源模式沒有榜；單源模式沿用原本行為（載第一個榜）
+            if (!_isAll) _loadFirstBoard();
           },
         ),
         const SizedBox(height: 12),
@@ -232,39 +287,40 @@ class _SearchPageState extends State<SearchPage> {
           ),
         ),
         const SizedBox(height: 12),
-        // 排行榜
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(10),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Icon(Icons.leaderboard,
-                        size: 18, color: Theme.of(context).colorScheme.primary),
-                    const SizedBox(width: 6),
-                    Text('排行榜',
-                        style: Theme.of(context).textTheme.titleSmall),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    for (final b in boards)
-                      ChoiceChip(
-                        label: Text(b.name),
-                        selected: _board?.id == b.id && _boardPage == 1,
-                        onSelected: (_) => _openBoard(b),
-                      ),
-                  ],
-                ),
-              ],
+        // 排行榜（全部書源模式沒有「某源的榜」→ 整張收起）
+        if (!_isAll)
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.leaderboard,
+                          size: 18, color: Theme.of(context).colorScheme.primary),
+                      const SizedBox(width: 6),
+                      Text('排行榜',
+                          style: Theme.of(context).textTheme.titleSmall),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final b in boards)
+                        ChoiceChip(
+                          label: Text(b.name),
+                          selected: _board?.id == b.id && _boardPage == 1,
+                          onSelected: (_) => _openBoard(b),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
             ),
           ),
-        ),
         const SizedBox(height: 12),
         Card(
           child: Padding(
@@ -329,11 +385,29 @@ class _SearchPageState extends State<SearchPage> {
             ),
           ),
         if (_loading)
-          const Padding(
-            padding: EdgeInsets.all(32),
-            child: Center(child: CircularProgressIndicator()),
-          ),
-        if (_error != null)
+          if (_isAll)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 16),
+              child: Row(
+                children: [
+                  const SizedBox(
+                      width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      '正在搜尋 ${_multiPending.length} 個書源…（結果依完成先后出現）',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
+                ],
+              ),
+            )
+          else
+            const Padding(
+              padding: EdgeInsets.all(32),
+              child: Center(child: CircularProgressIndicator()),
+            ),
+        if (_error != null && !_isAll)
           Padding(
             padding: const EdgeInsets.all(16),
             child: Column(
@@ -347,9 +421,55 @@ class _SearchPageState extends State<SearchPage> {
               ],
             ),
           ),
-        for (final item in _results) _ResultTile(item: item),
+        // ---- 結果區 ----
+        if (_isAll) ..._buildMultiResults(context, sources, settings)
+        else
+          for (final item in _results) _ResultTile(item: item),
       ],
     );
+  }
+
+  /// 全部書源模式的結果：每源一節（標題＝書源名＋命中數；
+  /// 失敗的源顯示錯誤標註；全空時給提示）
+  List<Widget> _buildMultiResults(
+      BuildContext context, List<NovelSource> sources, SettingsService settings) {
+    final out = <Widget>[];
+    String nameOf(String id) {
+      for (final s in sources) {
+        if (s.id == id) return settings.sourceName(s.id) ?? s.name;
+      }
+      return id;
+    }
+
+    for (final entry in _multiResults.entries) {
+      out.add(Padding(
+        padding: const EdgeInsets.only(left: 4, bottom: 6, top: 4),
+        child: Text(
+          '${nameOf(entry.key)}　${entry.value.length} 筆',
+          style: Theme.of(context).textTheme.titleSmall,
+        ),
+      ));
+      for (final item in entry.value) {
+        out.add(_ResultTile(item: item));
+      }
+    }
+    for (final entry in _multiErrors.entries) {
+      out.add(Padding(
+        padding: const EdgeInsets.only(left: 4, top: 4),
+        child: Text(
+          '${nameOf(entry.key)}：${entry.value}',
+          style: TextStyle(
+              fontSize: 12, color: Theme.of(context).colorScheme.error),
+        ),
+      ));
+    }
+    if (!_loading && _multiResults.isEmpty && _multiErrors.isEmpty) {
+      out.add(const Padding(
+        padding: EdgeInsets.all(24),
+        child: Center(child: Text('所有書源都找不到相符的書')),
+      ));
+    }
+    return out;
   }
 }
 
