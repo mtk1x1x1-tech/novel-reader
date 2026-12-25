@@ -41,12 +41,14 @@ jobs:
           fi
 
   unsigned:
-    runs-on: macos-15
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v4
 
       # workmanager_apple 0.9.11 用到 BGContinuedProcessingTask（iOS 26 API），
       # 需要 Xcode 26 的 SDK；macos-15 runner 預設是 Xcode 16.4。
+      # （2026-12 起 runs-on 改 macos-26-intel：arm64 池連續兩晚容量不足，
+      #  job 等不到 runner 被 GitHub cancel；Intel 池較空。）
       - name: 選擇最新版 Xcode（26）
         run: |
           XCODE=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
@@ -99,7 +101,7 @@ jobs:
   ipa-testflight:
     needs: check
     if: needs.check.outputs.has_signing == 'true'
-    runs-on: macos-15
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v4
 
