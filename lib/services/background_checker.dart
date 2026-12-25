@@ -9,6 +9,7 @@ import '../models/models.dart';
 import 'custom_source_store.dart';
 import 'db.dart';
 import 'http_service.dart';
+import 'library_service.dart';
 import 'settings.dart';
 import 'source_def_store.dart';
 import '../sources/source_registry.dart';
@@ -86,6 +87,9 @@ class BackgroundChecker {
     await defStore.load();
     final registry = SourceRegistry(http, customStore, defStore, settings);
     final books = await db.getBooks();
+    // 一次性實例：只是收斂「合併新章節＋徽章累加」邏輯到 LibraryService
+    // （背景 isolate 沒有監聽者，notifyListeners 無害）
+    final library = LibraryService(db);
 
     var notified = 0;
     var cfBlocked = false;
@@ -96,18 +100,10 @@ class BackgroundChecker {
         final source = registry.byId(b.sourceId);
         final tail =
             await source.loadToc(b.bookKey, knownChapterCount: b.totalChapters);
-        final added = await db.mergeToc(id, tail);
-        if (added > 0) {
-          final total = (await db.getChapters(id)).length;
-          await db.updateBookFields(id, {
-            'total_chapters': total,
-            'updated_at': DateTime.now().millisecondsSinceEpoch,
-          });
-          await db.addPendingNew(id, added);
-          if (notified < 6) {
-            await _showNotification(b, added);
-            notified++;
-          }
+        final added = await library.mergeNewChapters(b, tail);
+        if (added > 0 && notified < 6) {
+          await _showNotification(b, added);
+          notified++;
         }
       } on CfChallengeException {
         cfBlocked = true; // 背景無法開 WebView，通知使用者回 App 驗證
