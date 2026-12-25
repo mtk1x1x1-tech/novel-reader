@@ -233,6 +233,50 @@ class HttpService {
     return builder.takeBytes();
   }
 
+  /// 送出請求的核心：[req] 自帶方法与標頭，這裡負責
+  /// send → 有上限讀取 → 包成 [http.Response] → 收 Set-Cookie。
+  ///
+  /// [wrapConnectionError]：true 時連線層錯誤包成 FetchException('連線失敗：…')
+  /// （HTML 路徑用）；false 時原樣抛出（二進位路徑要自己決定掉備援還是報錯）。
+  /// [FetchException]（回應過大等語意明確的錯誤）兩種模式都直接 rethrow。
+  Future<http.Response> _send(http.BaseRequest req, Uri uri,
+      {bool wrapConnectionError = true}) async {
+    try {
+      final streamed = await _client.send(req);
+      final bytes = await _readCapped(streamed, maxBodyBytes);
+      final res = http.Response.bytes(bytes, streamed.statusCode,
+          headers: streamed.headers, request: streamed.request);
+      _storeSetCookies(res, uri);
+      return res;
+    } on FetchException {
+      rethrow;
+    } catch (e) {
+      if (!wrapConnectionError) rethrow;
+      throw FetchException('連線失敗：$e');
+    }
+  }
+
+  /// Cloudflare 瀏覽器備援的收斂入口：有 clearance 且掛了對應的 WebView
+  /// 擷取器才尝试；回傳的內容若仍是驗證頁／封鎖頁視同失敗（回 null）。
+  /// [form] 不為 null 時走 webPost（POST 表單）。
+  Future<String?> _webFallback(String url, {Map<String, String>? form}) async {
+    final fb = form != null ? webPost : webGet;
+    if (fb == null || !_hasClearance(url)) return null;
+    try {
+      final html = form != null
+          ? await (fb as Future<String> Function(String, Map<String, String>))(url, form)
+          : await (fb as Future<String> Function(String))(url);
+      if (html.trim().isEmpty ||
+          looksLikeBlockPage(html) ||
+          _isCfChallenge(200, html)) {
+        return null;
+      }
+      return html;
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// 連線層錯誤自動重試：對 [op] 最多嘗試 [maxRetries] 次，
   /// 只重試 [_isTransientConnectionError]（握手被切斷／連線重置／逾時），
   /// 每次重試都是全新連線（client.send 本來就會重開），間隔 300ms → 800ms。
@@ -265,23 +309,12 @@ class HttpService {
   Future<String> _getOnce(String url,
       {String? userAgent, String? referer, bool detectCf = true}) async {
     final uri = Uri.parse(url);
-    http.Response res;
-    try {
-      final req = http.Request('GET', uri)
-        ..headers.addAll(_baseHeaders(uri, userAgent: userAgent, referer: referer));
-      final streamed = await _client.send(req);
-      final bytes = await _readCapped(streamed, maxBodyBytes);
-      res = http.Response.bytes(bytes, streamed.statusCode,
-          headers: streamed.headers, request: streamed.request);
-      _storeSetCookies(res, uri);
-    } on FetchException {
-      rethrow;
-    } catch (e) {
-      throw FetchException('連線失敗：$e');
-    }
+    final req = http.Request('GET', uri)
+      ..headers.addAll(_baseHeaders(uri, userAgent: userAgent, referer: referer));
+    final res = await _send(req, uri);
     final body = utf8.decode(res.bodyBytes, allowMalformed: true);
     if (detectCf && _isCfChallenge(res.statusCode, body)) {
-      final viaWeb = await _webGet(url);
+      final viaWeb = await _webFallback(url);
       if (viaWeb != null) return viaWeb;
       throw CfChallengeException(url);
     }
@@ -304,19 +337,6 @@ class HttpService {
     return found;
   }
 
-  /// 改用隱藏 WebView 抓同一頁；連 WebView 都被擋時回傳 null
-  Future<String?> _webGet(String url) async {
-    final fb = webGet;
-    if (fb == null || !_hasClearance(url)) return null;
-    try {
-      final html = await fb(url);
-      if (looksLikeBlockPage(html) || _isCfChallenge(200, html)) return null;
-      return html;
-    } catch (_) {
-      return null;
-    }
-  }
-
   /// 下載二進位（封面圖）。CF 主機改用瀏覽器抓。
   Future<Uint8List> getBytes(String url, {String? userAgent}) {
     return _withRetry(() => _getBytesOnce(url, userAgent: userAgent));
@@ -327,12 +347,10 @@ class HttpService {
       final uri = Uri.parse(url);
       final req = http.Request('GET', uri)
         ..headers.addAll(_baseHeaders(uri, userAgent: userAgent, dest: 'image'));
-      final streamed = await _client.send(req);
-      final bytes = await _readCapped(streamed, maxBodyBytes);
-      final res = http.Response.bytes(bytes, streamed.statusCode,
-          headers: streamed.headers, request: streamed.request);
-      _storeSetCookies(res, uri);
-      if (res.statusCode == 200 && bytes.isNotEmpty) return bytes;
+      final res = await _send(req, uri, wrapConnectionError: false);
+      if (res.statusCode == 200 && res.bodyBytes.isNotEmpty) {
+        return res.bodyBytes;
+      }
     } on FetchException {
       rethrow;
     } catch (_) {
@@ -371,37 +389,15 @@ class HttpService {
     bool detectCf = true,
   }) async {
     final uri = Uri.parse(url);
-    http.Response res;
-    try {
-      final req = http.Request('POST', uri)
-        ..headers.addAll(_baseHeaders(uri, userAgent: userAgent, referer: referer))
-        ..headers['Content-Type'] = 'application/x-www-form-urlencoded';
-      req.bodyFields = form;
-      final streamed = await _client.send(req);
-      final bytes = await _readCapped(streamed, maxBodyBytes);
-      res = http.Response.bytes(bytes, streamed.statusCode,
-          headers: streamed.headers, request: streamed.request);
-      _storeSetCookies(res, uri);
-    } on FetchException {
-      rethrow;
-    } catch (e) {
-      throw FetchException('連線失敗：$e');
-    }
+    final req = http.Request('POST', uri)
+      ..headers.addAll(_baseHeaders(uri, userAgent: userAgent, referer: referer))
+      ..headers['Content-Type'] = 'application/x-www-form-urlencoded';
+    req.bodyFields = form;
+    final res = await _send(req, uri);
     final body = utf8.decode(res.bodyBytes, allowMalformed: true);
     if (detectCf && _isCfChallenge(res.statusCode, body)) {
-      final fb = webPost;
-      if (fb != null && _hasClearance(url)) {
-        try {
-          final html = await fb(url, form);
-          if (html.trim().isNotEmpty &&
-              !looksLikeBlockPage(html) &&
-              !_isCfChallenge(200, html)) {
-            return html;
-          }
-        } catch (_) {
-          // 瀏覽器也拿不到 → 交給下面的驗證流程
-        }
-      }
+      final viaWeb = await _webFallback(url, form: form);
+      if (viaWeb != null) return viaWeb;
       throw CfChallengeException(url);
     }
     if (res.statusCode != 200) {
