@@ -9,8 +9,7 @@
 > 2. 常見原因：帳號被系統判定異常活動、需要身分驗證、付款問題、或是新帳號大量推送
 > 3. **不要急著另開新帳號**（可能被視為規避而一起停用）；先申訴
 >
-> 在等待期間，iOS／Android 都可以改用 **Codemagic**（見下方第 7 節），
-> 或用「單檔備份」把整個 repo 帶去 GitLab／Bitbucket：
+> 在等待期間，可用「單檔備份」把整個 repo 帶去 GitLab／Bitbucket：
 > `git bundle create <備份檔路徑>\novel-reader-backup.bundle --all`（已產生一份）
 
 這份文件說明如何用 **GitHub Actions 的 macOS runner 編譯 iOS**（不需要自己有 Mac），
@@ -80,7 +79,7 @@ git push -u origin main
 
 | Workflow | 時機 | 產物 |
 |---|---|---|
-| **CI (analyze + test)** | 每次 push / PR | 只做品質關卡（`flutter analyze`＋`flutter test`），不產檔 |
+| **CI (analyze + test)** | 每次 push / PR | 只做品質關卡（編碼檢查＋版本一致＋`flutter analyze`＋`flutter test`），不產檔 |
 | **Android APK** | push 到 main（動到 lib/android/pubspec）或手動 | `novel-reader-apk`（`app-release.apk`）|
 | **iOS build** | push 到 main（動到 lib/ios/pubspec）或手動 | `iOS-unsigned-app`（`Runner-unsigned.zip`）；有簽章 secrets 時再加 `iOS-ipa` 並上傳 TestFlight |
 
@@ -119,21 +118,15 @@ git push -u origin main
 
 | 服務 | 免費方案能不能編 iOS | 備註 |
 |---|---|---|
-| **Codemagic** | ✅ **每月 500 分鐘 macOS** | Flutter 專用 CI，最推薦；可連 GitLab／Bitbucket／GitHub，也能直接上傳 zip |
-| GitHub Actions | ✅（macOS runner 免費額度較少）| 目前帳號被停用中 |
+| GitHub Actions | ✅（macOS runner 免費額度較少）| **本專案的唯一 CI** |
 | GitLab.com | ❌ 免費方案沒有 macOS runner | 只有 Linux runner → 可編 Android，iOS 要自備 runner |
 | Bitbucket Pipelines | ❌ 沒有 macOS runner | 同上 |
 | 自架 Gitea + 自己的 Mac | ✅ | 有 Mac 再說 |
 
-### 用 Codemagic 編 iOS（不需要 GitHub）
-
-1. 到 <https://codemagic.io> 註冊（可用 Google／GitLab／Bitbucket 登入）
-2. **Add application** → 選 repo；或直接把專案壓縮成 zip 上傳
-3. 設定檔模式選 **`codemagic.yaml`**（專案裡已備好 `codemagic.yaml`）
-4. 執行 **`ios-unsigned`** workflow → 下載 `Runner-unsigned.zip` → 用 Sideloadly 安裝
-5. 有付費開發者帳號的話，在 Codemagic 後台建立 App Store Connect 整合，
-   再把 `codemagic.yaml` 裡 `integrations.app_store_connect` 的名稱改成你設的名稱，
-   執行 **`ios-testflight`** 就會自動上傳 TestFlight
+> **Codemagic（2026-12 退役）**：曾是 GitHub 帳號停用時的替代建置平台
+> （`codemagic.yaml` 四個 workflow）。現已退役——GitHub Actions 是唯一 CI；
+> iOS 產物從 `iOS-unsigned-app` artifact 下載（內容就是 `Runner-unsigned.zip`），
+> 正是 `tool/make_ipa.ps1` 的輸入。
 
 ### 把 repo 帶去別的服務
 
@@ -150,3 +143,6 @@ git push -u origin main
 App 版本顯示在 `lib/app_info.dart`（設定 → 關於）。
 每次交付前更新 `appVersion` / `appBuildStamp` / `appBuildNote`，
 這樣在任何裝置上都能確認裝到哪一版（含 CI 產物）。
+
+> CI 會強制檢查：`ci.yml` 每次 push 比對 `pubspec.yaml` 的 version 與
+> `lib/app_info.dart` 的 `appVersion`，不一致直接紅。

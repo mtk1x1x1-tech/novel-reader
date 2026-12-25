@@ -50,15 +50,20 @@ class CoverDiskCache {
     return d;
   }
 
-  /// 網址 → 穩定的檔名（FNV-1a 64bit，跨重啟一致）
-  static String fileName(String url) {
+  /// FNV-1a 64bit 雜湊——全專案只有這一份
+  /// （封面快取檔名與 ui/widgets.dart 的生成封面配色都用它）
+  static int fnv1a(String s) {
     var hash = 0xcbf29ce484222325;
-    for (var i = 0; i < url.length; i++) {
-      hash ^= url.codeUnitAt(i);
+    for (var i = 0; i < s.length; i++) {
+      hash ^= s.codeUnitAt(i);
       hash = (hash * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF;
     }
-    return hash.toRadixString(16).padLeft(16, '0');
+    return hash;
   }
+
+  /// 網址 → 穩定的檔名（跨重啟一致）
+  static String fileName(String url) =>
+      fnv1a(url).toRadixString(16).padLeft(16, '0');
 
   static Future<Uint8List?> read(String url) async {
     try {

@@ -38,22 +38,14 @@ class _SettingsPageState extends State<SettingsPage> {
 
   /// 清除所有網站的通行 cookie（加密儲存 + WebView 兩邊）
   Future<void> _clearCredentials(BuildContext context) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (c) => AlertDialog(
-        title: const Text('清除網站通行資格？'),
-        content: const Text(
-            '會刪除已保存的 Cloudflare 通行 cookie 與瀏覽器 cookie。\n'
-            '書架與已下載的內容不受影響，但下次進入該網站要重新驗證。'),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(c, false), child: const Text('取消')),
-          FilledButton(
-              onPressed: () => Navigator.pop(c, true), child: const Text('清除')),
-        ],
-      ),
+    final ok = await confirmDialog(
+      context,
+      title: '清除網站通行資格？',
+      message: '會刪除已保存的 Cloudflare 通行 cookie 與瀏覽器 cookie。\n'
+          '書架與已下載的內容不受影響，但下次進入該網站要重新驗證。',
+      confirmLabel: '清除',
     );
-    if (ok != true || !context.mounted) return;
+    if (!ok || !context.mounted) return;
     final http = context.read<HttpService>();
     final messenger = ScaffoldMessenger.of(context);
     await http.clearAllCredentials();
@@ -69,23 +61,15 @@ class _SettingsPageState extends State<SettingsPage> {
 
   /// 修復網頁元件（iOS/Android 通用）：一鍵重置內建瀏覽器能清的一切
   Future<void> _repairWebComponents(BuildContext context) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (c) => AlertDialog(
-        title: const Text('修復網頁元件？'),
-        content: const Text(
-            '會重置內建瀏覽器的通行憑證、cookies 與所有網站資料（書架／書籍不受影響）。\n\n'
-            '用於：Cloudflare 驗證一直轉圈、過不了、或網頁整個打不開。\n\n'
-            '重置後請完全關閉 App 再開一次。'),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(c, false), child: const Text('取消')),
-          FilledButton(
-              onPressed: () => Navigator.pop(c, true), child: const Text('重置')),
-        ],
-      ),
+    final ok = await confirmDialog(
+      context,
+      title: '修復網頁元件？',
+      message: '會重置內建瀏覽器的通行憑證、cookies 與所有網站資料（書架／書籍不受影響）。\n\n'
+          '用於：Cloudflare 驗證一直轉圈、過不了、或網頁整個打不開。\n\n'
+          '重置後請完全關閉 App 再開一次。',
+      confirmLabel: '重置',
     );
-    if (ok != true || !context.mounted) return;
+    if (!ok || !context.mounted) return;
     final http = context.read<HttpService>();
     // 1) App 自己的通行憑證（雲端同步資料不受影響）
     await http.clearAllCredentials();

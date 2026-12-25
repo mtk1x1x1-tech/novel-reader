@@ -1,9 +1,10 @@
 ﻿<#
 .SYNOPSIS
-  把 Codemagic 下載的 Runner-unsigned.zip 轉成可安裝的 .ipa，並驗證內容。
+  把 GitHub Actions（artifact：iOS-unsigned-app）下載的 Runner-unsigned.zip
+  轉成可安裝的 .ipa，並驗證內容。
 
 .DESCRIPTION
-  Codemagic 產出的是「Runner.app 的 zip」，不是 .ipa。
+  CI 的 iOS 建置產出的是「Runner.app 的 zip」，不是 .ipa。
   安裝工具（Sideloadly / iLoader）要求 .ipa 內必須是 Payload/<App>.app 結構，
   且要用標準 zip（tar --format zip 產生）。用 Compress-Archive 會被拒收。
 

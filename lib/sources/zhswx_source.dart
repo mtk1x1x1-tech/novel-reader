@@ -3,8 +3,9 @@ import 'package:html/parser.dart' as html_parser;
 
 import '../models/models.dart';
 import '../services/http_service.dart';
-import 'clean.dart';
+import 'custom_parse.dart';
 import 'novel_source.dart';
+import 'source_utils.dart';
 
 /// 宙斯小說網 tw.zhswx.com（UTF-8、繁體、無反爬、憑證鏈完整）
 class ZhswxSource implements NovelSource {
@@ -114,7 +115,7 @@ class ZhswxSource implements NovelSource {
       final src = img.attributes['src'] ?? '';
       final m = RegExp(r'^(?:https?://[^/]+)?/images/(?:zhsid|id)/\d+\.jpg').firstMatch(src);
       if (m != null) {
-        cover = src.startsWith('http') ? src : '$base$src';
+        cover = resolveHref(base, src);
         break;
       }
     }
@@ -143,7 +144,7 @@ class ZhswxSource implements NovelSource {
       if (chapters.any((c) => c.key == key)) continue;
       chapters.add(ChapterRef(
         key: key,
-        url: href.startsWith('http') ? href : '$base$href',
+        url: resolveHref(base, href),
         title: a.text.trim(),
         index: chapters.length,
       ));
@@ -161,27 +162,20 @@ class ZhswxSource implements NovelSource {
     final doc = html_parser.parse(html);
     final title = doc.querySelector('h1')?.text.trim() ?? '';
     // 內文 div 的特徵：style 含「font-size: 20px; line-height: 30px」
-    String? inner;
+    dom.Element? content;
     for (final div in doc.querySelectorAll('div')) {
       if ((div.attributes['style'] ?? '').contains('font-size: 20px')) {
-        inner = div.innerHtml;
+        content = div;
         break;
       }
     }
-    if (inner == null) {
-      throw FetchException('找不到章節內容（版面可能變更）');
-    }
-    final paragraphs = cleanParagraphs(inner);
-    dropTitleParagraph(paragraphs, title);
-    return ChapterContent(title: title, paragraphs: paragraphs);
+    return finishChapter(content,
+        title: title, missingMessage: '找不到章節內容（版面可能變更）');
   }
 
-  /// 網域必須「正好是」zhswx.com 或其子網域，
-  /// 不能用 contains（`zhswx.com.evil.com` 也會通過）
-  static bool _isHost(Uri uri) {
-    final h = uri.host.toLowerCase();
-    return h == 'zhswx.com' || h.endsWith('.zhswx.com');
-  }
+  /// 網域必須「正好是」zhswx.com 或其子網域
+  /// （hostMatches 是 strict 比對，`zhswx.com.evil.com` 不會通過）
+  static bool _isHost(Uri uri) => hostMatches(uri, 'zhswx.com');
 
   @override
   String? matchBookKey(Uri uri) {

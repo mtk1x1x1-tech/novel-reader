@@ -8,6 +8,7 @@ import '../sources/source_registry.dart';
 import 'custom_source_page.dart';
 import 'source_format_help_page.dart';
 import 'source_import_page.dart';
+import 'widgets.dart';
 
 /// 書源管理（設定 → 進階）
 ///
@@ -59,23 +60,15 @@ class SourceManagerPage extends StatelessWidget {
 
   Future<void> _hide(BuildContext context, String id, String name) async {
     final settings = context.read<SettingsService>();
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (c) => AlertDialog(
-        title: Text('刪除「$name」？'),
-        content: const Text(
-            '這個書源會從「探索」消失，之後也不會再抓新章節。\n\n'
-            '已經加入書架、且已下載的章節不受影響，仍可繼續閱讀。\n'
-            '（隨時可以在這裡「復原」）'),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(c, false), child: const Text('取消')),
-          FilledButton(
-              onPressed: () => Navigator.pop(c, true), child: const Text('刪除')),
-        ],
-      ),
+    final ok = await confirmDialog(
+      context,
+      title: '刪除「$name」？',
+      message: '這個書源會從「探索」消失，之後也不會再抓新章節。\n\n'
+          '已經加入書架、且已下載的章節不受影響，仍可繼續閱讀。\n'
+          '（隨時可以在這裡「復原」）',
+      confirmLabel: '刪除',
     );
-    if (ok == true) await settings.disableSource(id);
+    if (ok) await settings.disableSource(id);
   }
 
   @override
@@ -200,23 +193,14 @@ class SourceManagerPage extends StatelessWidget {
                         tooltip: '移除這個設定檔',
                         icon: const Icon(Icons.remove_circle_outline, size: 20),
                         onPressed: () async {
-                          final ok = await showDialog<bool>(
-                            context: context,
-                            builder: (c) => AlertDialog(
-                              title: Text('移除「${d.name}」設定檔？'),
-                              content: const Text('只會移除這份書源定義；'
-                                  '書架上已下載的內容不受影響。'),
-                              actions: [
-                                TextButton(
-                                    onPressed: () => Navigator.pop(c, false),
-                                    child: const Text('取消')),
-                                FilledButton(
-                                    onPressed: () => Navigator.pop(c, true),
-                                    child: const Text('移除')),
-                              ],
-                            ),
+                          final ok = await confirmDialog(
+                            context,
+                            title: '移除「${d.name}」設定檔？',
+                            message: '只會移除這份書源定義；'
+                                '書架上已下載的內容不受影響。',
+                            confirmLabel: '移除',
                           );
-                          if (ok == true) await defStore.remove(d.id);
+                          if (ok) await defStore.remove(d.id);
                         },
                       ),
                     ],

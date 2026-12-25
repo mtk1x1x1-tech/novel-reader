@@ -2,8 +2,9 @@ import 'package:html/parser.dart' as html_parser;
 
 import '../models/models.dart';
 import '../services/http_service.dart';
-import 'clean.dart';
+import 'custom_parse.dart';
 import 'novel_source.dart';
+import 'source_utils.dart';
 
 /// 台灣小說網 twkan.com（UTF-8、Cloudflare 驗證）
 class TwkanSource implements NovelSource {
@@ -147,7 +148,7 @@ class TwkanSource implements NovelSource {
       if (km == null) continue;
       chapters.add(ChapterRef(
         key: km.group(1)!,
-        url: href.startsWith('http') ? href : '$base$href',
+        url: resolveHref(base, href),
         title: a.text.trim(),
         index: chapters.length,
       ));
@@ -165,20 +166,13 @@ class TwkanSource implements NovelSource {
     final doc = html_parser.parse(html);
     final title = (doc.querySelector('.txtnav h1')?.text ?? doc.querySelector('h1')?.text ?? '').trim();
     final el = doc.querySelector('#txtcontent0');
-    if (el == null) {
-      throw FetchException('找不到章節內容（版面可能變更）');
-    }
-    final paragraphs = cleanParagraphs(el.innerHtml);
-    dropTitleParagraph(paragraphs, title);
-    return ChapterContent(title: title, paragraphs: paragraphs);
+    return finishChapter(el,
+        title: title, missingMessage: '找不到章節內容（版面可能變更）');
   }
 
-  /// 網域必須「正好是」twkan.com 或其子網域，
-  /// 不能用 contains（`twkan.com.evil.com` 也會通過）
-  static bool _isHost(Uri uri) {
-    final h = uri.host.toLowerCase();
-    return h == 'twkan.com' || h.endsWith('.twkan.com');
-  }
+  /// 網域必須「正好是」twkan.com 或其子網域
+  /// （hostMatches 是 strict 比對，`twkan.com.evil.com` 不會通過）
+  static bool _isHost(Uri uri) => hostMatches(uri, 'twkan.com');
 
   @override
   String? matchBookKey(Uri uri) {

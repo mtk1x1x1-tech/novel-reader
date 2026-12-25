@@ -1,6 +1,6 @@
 name: CI (analyze + test)
 
-# 每次 push / PR 都跑「靜態分析 + 單元測試」，當作品質關卡
+# 每次 push / PR 都跑品質關卡：編碼檢查、版本一致、靜態分析、單元測試
 on:
   push:
     branches: [main]
@@ -12,6 +12,22 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      # 非 UTF-8 的檔案會讓 flutter build ios 直接崩潰
+      # （SwiftPackageManagerGitignoreMigration 讀 .gitignore 時炸掉）
+      - name: 檢查文字檔編碼
+        run: dart tool/check_encoding.dart .
+
+      # 「關於」頁顯示的版本必須與 pubspec 一致（交付前兩處都要改）
+      - name: 版本一致（pubspec.yaml vs lib/app_info.dart）
+        run: |
+          pv=$(sed -nE 's/^[[:space:]]*version:[[:space:]]*([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' pubspec.yaml | head -1)
+          av=$(sed -nE "s/^const String appVersion = '([0-9]+\.[0-9]+\.[0-9]+)';/\1/p" lib/app_info.dart)
+          echo "pubspec=$pv  app_info=$av"
+          if [ -z "$pv" ] || [ "$pv" != "$av" ]; then
+            echo "::error::版本不一致：pubspec=$pv、app_info=$av —— 交付前請同步更新 lib/app_info.dart"
+            exit 1
+          fi
 
       - name: 安裝 Flutter（與本機相同版本）
         uses: subosito/flutter-action@v2

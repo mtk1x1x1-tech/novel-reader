@@ -1,7 +1,7 @@
 # 追小說（novel-reader）
 
-[![Flutter](https://img.shields.io/badge/Flutter-3.24+-02569B?logo=flutter&logoColor=white)](https://flutter.dev)
-[![Dart](https://img.shields.io/badge/Dart-3.5+-0175C2?logo=dart&logoColor=white)](https://dart.dev)
+[![Flutter](https://img.shields.io/badge/Flutter-3.47+-02569B?logo=flutter&logoColor=white)](https://flutter.dev)
+[![Dart](https://img.shields.io/badge/Dart-3.13+-0175C2?logo=dart&logoColor=white)](https://dart.dev)
 [![Platform](https://img.shields.io/badge/Platform-Android%20%7C%20iOS-green)](https://github.com/mtk1x1x1-tech/novel-reader/releases)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
@@ -32,7 +32,7 @@
 ### 從原始碼建置
 
 **前置需求**
-- Flutter SDK 3.24+ (Dart 3.5+)
+- Flutter SDK 3.47.7（與 CI 相同版本；Dart 3.13.5+）
 - Android Studio / Xcode（iOS 建置需 macOS）
 
 **Android APK**
@@ -58,20 +58,16 @@ flutter build ipa --release
 
 ```
 lib/
-├── main.dart                 # 程式進入點
-├── l10n/                     # 多語系（繁體中文）
-├── models/                   # 資料模型
-├── services/                 # 核心服務
-│   ├── sync_service.dart     # 雲端同步（加密/WebDAV）
-│   ├── download_service.dart # 下載管理
-│   ├── tts_service.dart      # TTS 朗讀
-│   └── source/               # 書源解析器
-├── ui/                       # 介面頁面
-│   ├── shelf_page.dart       # 書架
-│   ├── reader_page.dart      # 閱讀器
-│   ├── sync_page.dart        # 同步設定
-│   └── ...
-└── widgets/                  # 共用元件
+├── main.dart                 # 進入點：服務裝配＋三頁主畫面（書架／探索／下載）
+├── app_info.dart             # App 版本資訊（「關於」頁顯示；CI 檢查與 pubspec 一致）
+├── l10n/strings.dart         # 繁中字串（S.*）
+├── models/                   # Book／ChapterRef／SourceDef／CustomRule／SyncPayload
+├── services/                 # HttpService、WebFetcher、CfSolver、AppDatabase、
+│                             # LibraryService、DownloadManager、SyncService（加密＋WebDAV）、
+│                             # SettingsService、CoverDiskCache、BackgroundChecker
+├── sources/                  # 4 個內建書源（twkan／xsw／zhswx／shuba）＋
+│                             # 宣告式／自訂引擎＋清洗解析工具
+└── ui/                       # 書架／搜尋／下載／閱讀器＋子頁面＋共用元件
 ```
 
 ---

@@ -3,9 +3,9 @@ import 'package:html/parser.dart' as html_parser;
 
 import '../models/models.dart';
 import '../services/http_service.dart';
-import 'clean.dart';
 import 'custom_parse.dart';
 import 'novel_source.dart';
+import 'source_utils.dart';
 
 /// 69書吧（www.69shuba.com）
 ///
@@ -48,10 +48,7 @@ class ShubaSource implements NovelSource {
   Future<String> _fetch(String url) => fetchAny(url, _http);
 
   /// 網域必須正好是 69shuba.com 或其子網域
-  static bool _isHost(Uri uri) {
-    final h = uri.host.toLowerCase();
-    return h == '69shuba.com' || h.endsWith('.69shuba.com');
-  }
+  static bool _isHost(Uri uri) => hostMatches(uri, '69shuba.com');
 
   @override
   String? matchBookKey(Uri uri) {
@@ -220,28 +217,22 @@ class ShubaSource implements NovelSource {
         '';
 
     final el = doc.querySelector('div.txtnav') ?? doc.body;
-    if (el == null) throw FetchException('69書吧：抓不到這一章的內容');
 
     // 剔除標題、日期作者、廣告與腳本區塊，只留內文
-    for (final sel in const [
-      'h1',
-      '.txtinfo',
-      '#txtright',
-      '.contentadv',
-      '.bottom-ad',
-      'script',
-      'style',
-    ]) {
-      for (final n in el.querySelectorAll(sel).toList()) {
-        n.remove();
-      }
-    }
-
-    final paragraphs = cleanParagraphs(el.innerHtml);
-    dropTitleParagraph(paragraphs, title);
-    if (paragraphs.isEmpty) {
-      throw FetchException('69書吧：這一章抓不到內文（網站版面可能改變）');
-    }
-    return ChapterContent(title: title, paragraphs: paragraphs);
+    return finishChapter(
+      el,
+      title: title,
+      missingMessage: '69書吧：抓不到這一章的內容',
+      emptyMessage: '69書吧：這一章抓不到內文（網站版面可能改變）',
+      stripSelectors: const [
+        'h1',
+        '.txtinfo',
+        '#txtright',
+        '.contentadv',
+        '.bottom-ad',
+        'script',
+        'style',
+      ],
+    );
   }
 }

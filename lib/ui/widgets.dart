@@ -166,6 +166,32 @@ class _CoverImageState extends State<CoverImage> {
   }
 }
 
+/// 一般確認對話框：「標題＋說明＋取消／確認」，按確認回傳 true。
+///
+/// 設定頁、書源管理頁等處原本各寫一份一模一樣的 AlertDialog，收斂成這支。
+Future<bool> confirmDialog(
+  BuildContext context, {
+  required String title,
+  required String message,
+  String confirmLabel = '確認',
+  String cancelLabel = '取消',
+}) async {
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (c) => AlertDialog(
+      title: Text(title),
+      content: Text(message),
+      actions: [
+        TextButton(
+            onPressed: () => Navigator.pop(c, false), child: Text(cancelLabel)),
+        FilledButton(
+            onPressed: () => Navigator.pop(c, true), child: Text(confirmLabel)),
+      ],
+    ),
+  );
+  return ok ?? false;
+}
+
 /// 本地生成的文字封面：沒有封面圖時墊檔用。
 ///
 /// 純本地繪製（不連網、不存檔、不佔空間）：
@@ -186,14 +212,9 @@ class GeneratedCover extends StatelessWidget {
     this.baseUrl,
   });
 
-  static int hashOf(String s) {
-    var hash = 0xcbf29ce484222325;
-    for (final r in s.runes) {
-      hash ^= r;
-      hash = (hash * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF;
-    }
-    return hash;
-  }
+  /// FNV-1a 雜湊——與封面快取檔名共用同一份實作
+  /// （[CoverDiskCache.fnv1a]），不再留第二份
+  static int hashOf(String s) => CoverDiskCache.fnv1a(s);
 
   @override
   Widget build(BuildContext context) {

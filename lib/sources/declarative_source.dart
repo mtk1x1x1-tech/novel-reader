@@ -4,9 +4,9 @@ import 'package:html/parser.dart' as html_parser;
 import '../models/models.dart';
 import '../models/source_def.dart';
 import '../services/http_service.dart';
-import 'clean.dart';
 import 'custom_parse.dart';
 import 'novel_source.dart';
+import 'source_utils.dart';
 
 /// 由「書源設定檔」（[SourceDef]）驅動的書源：不用改程式就能新增網站。
 ///
@@ -228,21 +228,17 @@ class DeclarativeSource implements NovelSource {
     }
     final doc = html_parser.parse(await _fetch(url));
     final el = _query(doc, def.contentSelector) ?? doc.body;
-    if (el == null) throw FetchException('${def.name}：抓不到這一章的內容');
-
-    for (final sel in def.stripSelectors) {
-      for (final n in el.querySelectorAll(sel).toList()) {
-        n.remove();
-      }
-    }
-    final paragraphs = cleanParagraphs(el.innerHtml);
     final title = _orNull(_pick(doc, def.titleSelector)) ??
         (doc.querySelector('h1')?.text.trim() ?? '');
-    dropTitleParagraph(paragraphs, title);
-    if (paragraphs.isEmpty) {
-      throw FetchException('${def.name}：這一章抓不到內文（網站版面可能改變，請更新書源設定檔）');
-    }
-    return ChapterContent(title: title.isEmpty ? '章節' : title, paragraphs: paragraphs);
+    return finishChapter(
+      el,
+      title: title,
+      missingMessage: '${def.name}：抓不到這一章的內容',
+      emptyMessage:
+          '${def.name}：這一章抓不到內文（網站版面可能改變，請更新書源設定檔）',
+      stripSelectors: def.stripSelectors,
+      titleFallback: '章節',
+    );
   }
 
   // ===================== 搜尋 =====================

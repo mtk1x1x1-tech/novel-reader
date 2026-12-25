@@ -3,8 +3,8 @@ import 'package:html/parser.dart' as html_parser;
 
 import '../models/models.dart';
 import '../services/http_service.dart';
-import 'clean.dart';
 import 'novel_source.dart';
+import 'source_utils.dart';
 
 /// 台灣小說網手機版 m.xsw.tw（UTF-8、繁體、內文明文）
 class XswSource implements NovelSource {
@@ -129,7 +129,7 @@ class XswSource implements NovelSource {
       if (km == null) continue;
       out.add(ChapterRef(
         key: km.group(2)!,
-        url: href.startsWith('http') ? href : '$base$href',
+        url: resolveHref(base, href),
         title: a.text.trim(),
         index: (page - 1) * perPage + out.length,
       ));
@@ -163,7 +163,7 @@ class XswSource implements NovelSource {
       if (!seen.add(key)) continue;
       out.add(ChapterRef(
         key: key,
-        url: href.startsWith('http') ? href : '$base$href',
+        url: resolveHref(base, href),
         title: a.text.trim(),
         index: 0,
       ));
@@ -292,9 +292,7 @@ class XswSource implements NovelSource {
     if (buf.isEmpty) {
       throw FetchException('找不到章節內容（版面可能變更）');
     }
-    final paragraphs = cleanParagraphs(buf.toString());
-    dropTitleParagraph(paragraphs, title);
-    return ChapterContent(title: title, paragraphs: paragraphs);
+    return finishChapter(null, rawHtml: buf.toString(), title: title);
   }
 
   /// 只去掉「開頭」的 www.（舊寫法 replaceAll 會把 `wwwxsw.tw` 也變成 `xsw.tw`）
