@@ -6,13 +6,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:workmanager/workmanager.dart';
 
 import '../models/models.dart';
-import 'custom_source_store.dart';
-import 'db.dart';
+import 'bootstrap.dart';
 import 'http_service.dart';
 import 'library_service.dart';
-import 'settings.dart';
-import 'source_def_store.dart';
-import '../sources/source_registry.dart';
 
 /// 背景更新檢查：workmanager 定時執行，
 /// 有新章節 → 累加 pending_new + 發本地通知。
@@ -76,16 +72,11 @@ class BackgroundChecker {
     final sp = await SharedPreferences.getInstance();
     if (sp.getBool('bg_update_check') != true) return;
 
-    final db = AppDatabase();
-    final http = HttpService();
-    await http.loadPersisted();
-    final customStore = CustomSourceStore();
-    await customStore.load();
-    final settings = SettingsService();
-    await settings.load();
-    final defStore = SourceDefStore();
-    await defStore.load();
-    final registry = SourceRegistry(http, customStore, defStore, settings);
+    // 背景 isolate：無 WebView（不接 webGet/webPost/webBytes），
+    // 遇 CF 丟 CfChallengeException → 通知使用者回 App 驗證
+    final boot = await bootstrapServices(webFetcher: false);
+    final db = boot.db;
+    final registry = boot.registry;
     final books = await db.getBooks();
     // 一次性實例：只是收斂「合併新章節＋徽章累加」邏輯到 LibraryService
     // （背景 isolate 沒有監聽者，notifyListeners 無害）

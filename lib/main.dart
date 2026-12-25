@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import 'package:workmanager/workmanager.dart';
 
 import 'services/background_checker.dart';
+import 'services/bootstrap.dart';
 import 'services/custom_source_store.dart';
 import 'services/db.dart';
 import 'services/download_manager.dart';
@@ -14,7 +15,6 @@ import 'services/library_service.dart';
 import 'services/settings.dart';
 import 'services/source_def_store.dart';
 import 'services/sync_service.dart';
-import 'services/web_fetcher.dart';
 import 'sources/source_registry.dart';
 import 'ui/bookshelf_page.dart' show BookshelfPage, maybeSweepUpdates;
 import 'ui/downloads_page.dart';
@@ -24,24 +24,13 @@ void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await _installExtraCaCerts();
 
-  final http = HttpService();
-  await http.loadPersisted();
-  // Cloudflare 會擋「非瀏覽器指紋」的請求 → 遇驗證時改走隱藏 WebView
-  http.webGet = WebFetcher.instance.fetchHtml;
-  http.webPost = WebFetcher.instance.postForm;
-  http.webBytes = WebFetcher.instance.fetchBase64;
-
-  final settings = SettingsService();
-  await settings.load();
-
-  final customStore = CustomSourceStore();
-  await customStore.load();
-
-  final defStore = SourceDefStore();
-  await defStore.load();
-
-  final db = AppDatabase();
-  final registry = SourceRegistry(http, customStore, defStore, settings);
+  final boot = await bootstrapServices();
+  final http = boot.http;
+  final settings = boot.settings;
+  final customStore = boot.customStore;
+  final defStore = boot.defStore;
+  final db = boot.db;
+  final registry = boot.registry;
 
   // 同步設定（WebDAV 帳號／密碼存在加密儲存）在 App 啟動時就載完。
   // 以前是第一次開「雲端同步」頁才載入，UI 會先拿到預設空值，
