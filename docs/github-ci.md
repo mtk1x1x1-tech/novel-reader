@@ -80,10 +80,27 @@ git push -u origin main
 | Workflow | 時機 | 產物 |
 |---|---|---|
 | **CI (analyze + test)** | 每次 push / PR | 只做品質關卡（編碼檢查＋版本一致＋`flutter analyze`＋`flutter test`），不產檔 |
-| **Android APK** | push 到 main（動到 lib/android/pubspec）或手動 | `novel-reader-apk`（`app-release.apk`）|
-| **iOS build** | push 到 main（動到 lib/ios/pubspec/ios.yml）或手動 | `iOS-unsigned-app`（`Runner-unsigned.zip`）＋`novel-reader-ipa`（`novel-reader.ipa`，Payload 結構直接側載、Release 輸入）；有簽章 secrets 時再加 `iOS-ipa` 並上傳 TestFlight |
+| **Android APK** | push 到 main（動到 lib/android/pubspec/android.yml）或手動 | `novel-reader-apk`（`app-release.apk`）→ 建置完自動上 GitHub Release |
+| **iOS build** | push 到 main（動到 lib/ios/pubspec/ios.yml）或手動 | `iOS-unsigned-app`（`Runner-unsigned.zip`）＋`novel-reader-ipa`（`novel-reader.ipa`，Payload 結構直接側載）；有簽章 secrets 時再加 `iOS-ipa` 並上傳 TestFlight → 建置完自動上 GitHub Release |
 
-產物在這裡下載：repo → **Actions** → 選一次執行 → 頁面下方 **Artifacts**。
+產物在這裡下載：優先到 repo 的 **Releases** 頁（`v{版本}` tag，內含 APK＋IPA）；
+備用到 repo → **Actions** → 選一次執行 → 頁面下方 **Artifacts**。
+
+### 3-1. Release 規則（專案鐵律）
+
+**只要有新版推上 GitHub，就必須有對應的 GitHub Release。**
+
+- 兩個 workflow（`android.yml`／`ios.yml`）各有一個 release job：
+  - 版本取自 `pubspec.yaml` 的 `version: X.Y.Z+N` → tag `vX.Y.Z`（不存在就自動建立）。
+  - Release 說明自動帶 `lib/app_info.dart` 的 `appBuildNote`。
+  - Android 傳 `app-release.apk`、iOS 傳 `novel-reader.ipa`（同一個 tag 各自上傳）。
+  - 兩個 release job 共用 `concurrency: gh-release`，避免同時打 Release API。
+- 交付新版的固定流程：
+  1. 改 code → `flutter analyze` ＋ `flutter test` 全過
+  2. bump 版本：`pubspec.yaml`（`X.Y.Z+N`）與 `lib/app_info.dart`（`appVersion`、`appBuildNote`）兩處同步
+  3. commit → push main
+  4. 等 Actions 跑完 → **確認 Releases 有新 tag 且 APK／IPA 都在**；沒有就是 CI 失敗，去看 Actions log
+- 沒 bump 版本的 push（修 bug、改文件）：tag 相同，release job 只會用 `--clobber` 覆蓋同版檔案，不會多一個 Release。
 
 ---
 
