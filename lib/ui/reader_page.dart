@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:provider/provider.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
@@ -19,11 +20,15 @@ class ReaderPage extends StatefulWidget {
   final List<ChapterRef> chapters;
   final int initialIndex;
 
+  /// 指定 0 起算的段落索引（從書籤跳轉用）；null = 依上次閱讀進度還原
+  final int? initialPara;
+
   const ReaderPage({
     super.key,
     required this.book,
     required this.chapters,
     required this.initialIndex,
+    this.initialPara,
   });
 
   @override
@@ -40,6 +45,12 @@ class _ReaderPageState extends State<ReaderPage> {
   final ScrollController _scroll = ScrollController();
   Timer? _saveTimer;
   bool _restoredInitial = false;
+
+  /// 第一次載入要直接跳到的段落（從書籤進入時用；用完清掉）
+  int? _jumpPara;
+
+  /// 目前章節的書籤：段落索引 → 書籤 id（長按選單顯示加入／移除）
+  final Map<int, int> _chapBookmarks = {};
 
   // ---- 自動捲動 ----
   Timer? _autoTimer;
@@ -81,6 +92,7 @@ class _ReaderPageState extends State<ReaderPage> {
   void initState() {
     super.initState();
     _idx = widget.initialIndex;
+    _jumpPara = widget.initialPara;
     _ttsCtl = TtsController(
       settings: _settings,
       paraKeys: _paraKeys,
@@ -123,18 +135,97 @@ class _ReaderPageState extends State<ReaderPage> {
     });
   }
 
+  /// 目前捲動位置在「內容座標」中最靠近畫面上緣的段落 → (段落索引, 段內偏移 0~1)。
+  /// 用 RenderAbstractViewport 換算，和字級／主題／螢幕寬度無關。
+  (int, double)? _locateParagraph() {
+    if (!_scroll.hasClients) return null;
+    final pixels = _scroll.position.pixels;
+    int? found;
+    var frac = 0.0;
+    var sawAny = false;
+    for (var i = 0; i < _paraKeys.length; i++) {
+      final ctx = _paraKeys[i].currentContext;
+      if (ctx == null) continue;
+      final box = ctx.findRenderObject();
+      if (box is! RenderBox || !box.hasSize) continue;
+      double top;
+      try {
+        top = RenderAbstractViewport.of(box).getOffsetToReveal(box, 0.0).offset;
+      } catch (_) {
+        continue;
+      }
+      sawAny = true;
+      if (top <= pixels + 1.0) {
+        found = i;
+        final h = box.size.height;
+        frac = h > 0 ? ((pixels - top) / h).clamp(0.0, 1.0) : 0.0;
+      } else {
+        break; // 後面的段落更下面，不用再看
+      }
+    }
+    if (found != null) return (found, frac);
+    if (sawAny) return (0, 0.0); // 還在上方標題區
+    return null;
+  }
+
   Future<void> _savePosition() async {
     final bookId = widget.book.id;
     if (bookId == null) return;
     final max = _scroll.hasClients ? _scroll.position.maxScrollExtent : 0.0;
-    final fraction = max <= 0 ? 0.0 : (_scroll.offset / max).clamp(0.0, 1.0);
-    await _library.setReadingPosition(bookId, _idx, fraction);
+    final offset = _scroll.hasClients ? _scroll.position.pixels : 0.0;
+    final fraction = max <= 0 ? 0.0 : (offset / max).clamp(0.0, 1.0);
+    final loc = _content != null ? _locateParagraph() : null;
+    await _library.setReadingPosition(
+      bookId,
+      _idx,
+      fraction,
+      para: loc?.$1 ?? -1,
+      paraFrac: loc?.$2 ?? 0.0,
+    );
+  }
+
+  /// 把畫面捲到「第 para 段、段內 frac」。沒有段落資料時退回捲動比例 offsetFrac。
+  void _restoreScroll(int? para, double frac, double? offsetFrac) {
+    if (!_scroll.hasClients) return;
+    final max = _scroll.position.maxScrollExtent;
+    var target = (offsetFrac ?? 0.0) * max;
+    if (para != null && para >= 0 && para < _paraKeys.length) {
+      final ctx = _paraKeys[para].currentContext;
+      final box = ctx?.findRenderObject();
+      if (box is RenderBox && box.hasSize) {
+        try {
+          final top =
+              RenderAbstractViewport.of(box).getOffsetToReveal(box, 0.0).offset;
+          final h = box.size.height;
+          target = top + frac.clamp(0.0, 1.0) * h;
+        } catch (_) {
+          // 無法換算就退回捲動比例
+        }
+      }
+    }
+    _scroll.jumpTo(target.clamp(0.0, max));
+  }
+
+  Future<void> _loadChapterBookmarks(int bookId, int chapterIdx) async {
+    try {
+      final bms = await _library.bookmarksOf(bookId);
+      if (!mounted) return;
+      _chapBookmarks.clear();
+      for (final b in bms) {
+        if (b.chapterIndex == chapterIdx && b.id != null) {
+          _chapBookmarks[b.paraIndex] = b.id!;
+        }
+      }
+    } catch (_) {
+      // 書籤讀取失敗不影響閱讀
+    }
   }
 
   Future<void> _loadChapter(int idx) async {
     if (idx < 0 || idx >= widget.chapters.length) return;
     _stopAutoScroll();
     _ttsCtl.stop();
+    _chapBookmarks.clear();
     setState(() {
       _loading = true;
       _error = null;
@@ -162,23 +253,45 @@ class _ReaderPageState extends State<ReaderPage> {
         _paraKeys.add(GlobalKey());
       }
       _ttsCtl.paragraphs = paras;
+      await _loadChapterBookmarks(bookId, idx);
+      if (!mounted) return;
       setState(() => _content = ChapterContent(title: ch.title, paragraphs: paras));
-      // 開啟時定位：新章跳頂；續讀同章回到上次位置
-      final restore = (idx == widget.initialIndex && widget.book.lastChapterIndex == idx)
-          ? widget.book.lastOffset
-          : null;
+
+      // 開啟時定位：
+      // 1) 從書籤跳轉 → 直接到指定段落
+      // 2) 續讀同一章 → 段落索引＋段內偏移（舊資料只有捲動比例時退回 lastOffset）
+      // 3) 其他 → 章首
+      int? restorePara;
+      var restoreFrac = 0.0;
+      double? restoreOffset;
+      if (idx == widget.initialIndex) {
+        if (_jumpPara != null) {
+          restorePara = _jumpPara;
+          _jumpPara = null;
+        } else if (widget.book.lastChapterIndex == idx) {
+          if (widget.book.lastPara >= 0) {
+            restorePara = widget.book.lastPara;
+            restoreFrac = widget.book.lastParaFrac;
+          } else if (widget.book.lastOffset > 0) {
+            restoreOffset = widget.book.lastOffset;
+          }
+        }
+      }
+      final hasRestore =
+          restorePara != null || (restoreOffset ?? 0) > 0;
       _restoredInitial = false;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        final max = _scroll.hasClients ? _scroll.position.maxScrollExtent : 0.0;
-        if (restore != null && restore > 0 && max > 0 && !_restoredInitial) {
-          _restoredInitial = true;
-          _scroll.jumpTo((restore * max).clamp(0.0, max));
-        } else {
-          _scroll.jumpTo(0);
-        }
+        if (!mounted || _restoredInitial) return;
+        _restoredInitial = true;
+        _restoreScroll(restorePara, restoreFrac, restoreOffset);
       });
-      _library.setReadingPosition(bookId, idx, restore ?? 0);
+      _library.setReadingPosition(
+        bookId,
+        idx,
+        hasRestore ? (restoreOffset ?? 0.0) : 0.0,
+        para: restorePara ?? -1,
+        paraFrac: restoreFrac,
+      );
     } catch (e) {
       if (!mounted) return;
       setState(() => _error = errMsg(e));
@@ -408,9 +521,10 @@ class _ReaderPageState extends State<ReaderPage> {
     }
   }
 
-  /// 長按段落 → 指定朗讀起點
+  /// 長按段落 → 指定朗讀起點，或把這一段加入／移出書籤
   Future<void> _onParaLongPress(int i) async {
-    final ok = await showModalBottomSheet<bool>(
+    final bookmarked = _chapBookmarks.containsKey(i);
+    final act = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
       builder: (c) => SafeArea(
@@ -421,14 +535,51 @@ class _ReaderPageState extends State<ReaderPage> {
               leading: const Icon(Icons.play_circle_outline),
               title: const Text('從這裡開始朗讀'),
               subtitle: Text('第 ${i + 1} 段'),
-              onTap: () => Navigator.pop(c, true),
+              onTap: () => Navigator.pop(c, 'tts'),
+            ),
+            ListTile(
+              leading: Icon(bookmarked
+                  ? Icons.bookmark_remove_outlined
+                  : Icons.bookmark_add_outlined),
+              title: Text(bookmarked ? '移除這段書籤' : '把這段加入書籤'),
+              subtitle: Text('第 ${i + 1} 段'),
+              onTap: () => Navigator.pop(c, bookmarked ? 'unbookmark' : 'bookmark'),
             ),
             const SizedBox(height: 8),
           ],
         ),
       ),
     );
-    if (ok == true) await _ttsCtl.speakFrom(i);
+    if (!mounted || act == null) return;
+    if (act == 'tts') {
+      await _ttsCtl.speakFrom(i);
+      return;
+    }
+    final bookId = widget.book.id;
+    if (bookId == null) return;
+    if (act == 'bookmark') {
+      final paras = _content?.paragraphs ?? _ttsCtl.paragraphs;
+      final text = i >= 0 && i < paras.length ? paras[i] : '';
+      final bm = Bookmark(
+        bookId: bookId,
+        chapterIndex: _idx,
+        chapterTitle: _content?.title ?? widget.chapters[_idx].title,
+        paraIndex: i,
+        preview: Bookmark.previewOf(text),
+      );
+      final id = await _library.addBookmark(bm);
+      if (!mounted) return;
+      setState(() => _chapBookmarks[i] = id);
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('已加入書籤')));
+    } else if (act == 'unbookmark') {
+      final id = _chapBookmarks.remove(i);
+      if (id != null) await _library.removeBookmark(id);
+      if (!mounted) return;
+      setState(() {});
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('已移除書籤')));
+    }
   }
 
   /// 更換朗讀聲音
@@ -888,11 +1039,15 @@ class _ReaderPageState extends State<ReaderPage> {
       const SizedBox(height: 80),
     ];
 
-    return ListView.builder(
+    // 一次建好整章（不 lazy）：段落級進度與書籤跳轉要用每一段的 RenderBox，
+    // 段落數多也必須全部掛在樹上才量得到位置。
+    return SingleChildScrollView(
       controller: _scroll,
       padding: const EdgeInsets.symmetric(horizontal: 18),
-      itemCount: children.length,
-      itemBuilder: (_, i) => children[i],
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: children,
+      ),
     );
   }
 }

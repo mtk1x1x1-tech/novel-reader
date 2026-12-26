@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:novel_reader/models/models.dart';
 import 'package:novel_reader/models/sync_payload.dart';
 import 'package:novel_reader/services/sync_crypto.dart';
 
@@ -119,5 +120,99 @@ void main() {
       () => SyncPayload.fromJson({'format': 'something-else'}),
       throwsFormatException,
     );
+  });
+
+  test('舊版 novel-sync/1 仍可讀入（沒有書籤與段落欄位）', () {
+    final p = SyncPayload.fromJson({
+      'format': 'novel-sync/1',
+      'deviceId': 'd',
+      'deviceName': 'n',
+      'exportedAt': 1,
+      'books': [
+        {
+          'source_id': 'shuba',
+          'book_key': '1',
+          'title': '舊檔',
+          'last_chapter_index': 3,
+          'last_offset': 0.5,
+        }
+      ],
+    });
+    expect(p.books.single.title, '舊檔');
+    expect(p.books.single.lastPara, -1);
+    expect(p.books.single.lastParaFrac, 0);
+    expect(p.bookmarks, isEmpty);
+  });
+
+  test('v2 書籤聯集合併＋段落級進度以最近閱讀者為準', () {
+    final older = SyncPayload(
+      deviceId: 'd',
+      deviceName: 'n',
+      exportedAt: 100,
+      books: [
+        book(title: '書', lastReadAt: 50, lastIndex: 2, lastOffset: 0.2)
+          ..lastPara = 5
+          ..lastParaFrac = 0.4,
+      ],
+      bookmarks: const [
+        SyncBookmark(
+            sourceId: 'shuba',
+            bookKey: '90175',
+            chapterIndex: 1,
+            paraIndex: 2,
+            preview: 'A'),
+        SyncBookmark(
+            sourceId: 'shuba',
+            bookKey: '90175',
+            chapterIndex: 3,
+            paraIndex: 1,
+            preview: 'B'),
+      ],
+    );
+    final newer = SyncPayload(
+      deviceId: 'd',
+      deviceName: 'n',
+      exportedAt: 200,
+      books: [
+        book(title: '書', lastReadAt: 99, lastIndex: 4, lastOffset: 0.6)
+          ..lastPara = 9
+          ..lastParaFrac = 0.25,
+      ],
+      bookmarks: const [
+        SyncBookmark(
+            sourceId: 'shuba',
+            bookKey: '90175',
+            chapterIndex: 3,
+            paraIndex: 1,
+            preview: 'B'),
+        SyncBookmark(
+            sourceId: 'shuba',
+            bookKey: '90175',
+            chapterIndex: 7,
+            paraIndex: 0,
+            preview: 'C'),
+      ],
+    );
+    final m = SyncPayload.merge(older, newer);
+    final b = m.books.single;
+    expect(b.lastChapterIndex, 4);
+    expect(b.lastPara, 9);
+    expect(b.lastParaFrac, 0.25);
+    expect(m.bookmarks.length, 3);
+    expect(m.bookmarks.map((e) => e.key).toSet(), {
+      'shuba\u000190175\u00011\u00012',
+      'shuba\u000190175\u00013\u00011',
+      'shuba\u000190175\u00017\u00010',
+    });
+    // 序列化再讀回，段落進度與書籤都在
+    final back = SyncPayload.fromJson(
+        Map<String, Object?>.from(jsonDecode(jsonEncode(m.toJson())) as Map));
+    expect(back.books.single.lastPara, 9);
+    expect(back.bookmarks.length, 3);
+  });
+
+  test('書籤預覽：壓縮空白、過長截斷加省略號', () {
+    expect(Bookmark.previewOf('  第一段\t內容\n換行  '), '第一段 內容 換行');
+    expect(Bookmark.previewOf('一' * 10, max: 4), '一一一一…');
   });
 }

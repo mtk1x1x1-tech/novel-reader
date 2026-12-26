@@ -9,6 +9,7 @@ import '../services/library_service.dart';
 import '../services/settings.dart';
 import '../sources/source_registry.dart';
 import 'book_detail_page.dart';
+import 'bookmarks_page.dart';
 import 'cover_page.dart';
 import 'settings_page.dart';
 import 'widgets.dart';
@@ -138,6 +139,13 @@ class _BookshelfPageState extends State<BookshelfPage> {
                 child: Text(
                     S.shelfCount(books.length, library.books.length),
                     style: Theme.of(context).textTheme.titleLarge),
+              ),
+              IconButton(
+                tooltip: '書籤',
+                icon: const Icon(Icons.bookmarks_outlined),
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const BookmarksPage()),
+                ),
               ),
               PopupMenuButton<int>(
                 tooltip: S.sortBy,

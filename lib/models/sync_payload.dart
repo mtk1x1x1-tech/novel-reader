@@ -1,5 +1,7 @@
-/// 雲端同步的資料格式（`novel-sync/1`）——這是「加密前」的內容。
+/// 雲端同步的資料格式（`novel-sync/2`）——這是「加密前」的內容。
 ///
+/// v2 新增：書籤（`bookmarks`）與段落級進度（`last_para`／`last_para_frac`）。
+/// 舊版 `novel-sync/1` 檔案仍可讀入（少了書籤與段落欄位，退回捲動比例）。
 /// 不含：Cloudflare cookie、已下載內文。
 /// 書本資料的欄位刻意與資料庫 books 表的欄位一致，方便直接套用。
 class SyncBook {
@@ -16,6 +18,8 @@ class SyncBook {
   int totalChapters;
   int lastChapterIndex;
   double lastOffset;
+  int lastPara;
+  double lastParaFrac;
   int? lastReadAt;
   int pendingNew;
   int? addedAt;
@@ -37,6 +41,8 @@ class SyncBook {
     this.totalChapters = 0,
     this.lastChapterIndex = -1,
     this.lastOffset = 0,
+    this.lastPara = -1,
+    this.lastParaFrac = 0,
     this.lastReadAt,
     this.pendingNew = 0,
     this.addedAt,
@@ -62,6 +68,8 @@ class SyncBook {
         totalChapters: _i(r['total_chapters']) ?? 0,
         lastChapterIndex: _i(r['last_chapter_index']) ?? -1,
         lastOffset: _d(r['last_offset']),
+        lastPara: _i(r['last_para']) ?? -1,
+        lastParaFrac: _d(r['last_para_frac']),
         lastReadAt: _i(r['last_read_at']),
         pendingNew: _i(r['pending_new']) ?? 0,
         addedAt: _i(r['added_at']),
@@ -84,6 +92,8 @@ class SyncBook {
         'total_chapters': totalChapters,
         'last_chapter_index': lastChapterIndex,
         'last_offset': lastOffset,
+        'last_para': lastPara,
+        'last_para_frac': lastParaFrac,
         'last_read_at': lastReadAt,
         'pending_new': pendingNew,
         'added_at': addedAt,
@@ -139,6 +149,51 @@ class SyncChapter {
   String get key => '$sourceId\u0001$bookKey\u0001$chapterKey';
 }
 
+/// 一個書籤（用 source_id＋book_key 定位書，不依賴本機 book id）
+class SyncBookmark {
+  final String sourceId;
+  final String bookKey;
+  final int chapterIndex;
+  final String chapterTitle;
+  final int paraIndex;
+  final String preview;
+  final int createdAt;
+
+  const SyncBookmark({
+    required this.sourceId,
+    required this.bookKey,
+    required this.chapterIndex,
+    this.chapterTitle = '',
+    required this.paraIndex,
+    this.preview = '',
+    this.createdAt = 0,
+  });
+
+  static int _i(Object? v) => v == null ? 0 : (v as num).toInt();
+
+  static SyncBookmark fromRow(Map<String, Object?> r) => SyncBookmark(
+        sourceId: '${r['source_id']}',
+        bookKey: '${r['book_key']}',
+        chapterIndex: _i(r['chapter_index']),
+        chapterTitle: '${r['chapter_title'] ?? ''}',
+        paraIndex: _i(r['para_index']),
+        preview: '${r['preview'] ?? ''}',
+        createdAt: _i(r['created_at']),
+      );
+
+  Map<String, Object?> toRow() => {
+        'source_id': sourceId,
+        'book_key': bookKey,
+        'chapter_index': chapterIndex,
+        'chapter_title': chapterTitle,
+        'para_index': paraIndex,
+        'preview': preview,
+        'created_at': createdAt,
+      };
+
+  String get key => '$sourceId\u0001$bookKey\u0001$chapterIndex\u0001$paraIndex';
+}
+
 /// 書源相關設定（設定檔／自訂書源／改名／隱藏）
 class SyncSources {
   final List<Map<String, Object?>> defs;
@@ -183,13 +238,17 @@ class SyncSources {
 
 /// 一份同步快照
 class SyncPayload {
-  static const String format = 'novel-sync/1';
+  static const String format = 'novel-sync/2';
+
+  /// 可讀入的舊格式（v1 沒有書籤與段落級進度，讀入時用預設值）
+  static const Set<String> acceptedFormats = {'novel-sync/1', 'novel-sync/2'};
 
   String deviceId;
   String deviceName;
   int exportedAt;
   List<SyncBook> books;
   List<SyncChapter> chapters;
+  List<SyncBookmark> bookmarks;
   SyncSources sources;
 
   /// 閱讀器設定（字級、主題、TTS…）
@@ -204,6 +263,7 @@ class SyncPayload {
     required this.exportedAt,
     this.books = const [],
     this.chapters = const [],
+    this.bookmarks = const [],
     this.sources = const SyncSources(),
     this.settings = const {},
     this.chapterOrder = const {},
@@ -216,6 +276,7 @@ class SyncPayload {
         'exportedAt': exportedAt,
         'books': books.map((b) => b.toJson()).toList(),
         'chapters': chapters.map((c) => c.toRow()).toList(),
+        'bookmarks': bookmarks.map((b) => b.toRow()).toList(),
         'sources': sources.toJson(),
         'settings': settings,
         'chapterOrder': chapterOrder,
@@ -223,7 +284,7 @@ class SyncPayload {
 
   static SyncPayload fromJson(Map<String, Object?> j) {
     final fmt = '${j['format'] ?? ''}';
-    if (fmt != format) {
+    if (!acceptedFormats.contains(fmt)) {
       throw FormatException('同步檔格式不符（$fmt，本版支援 $format）');
     }
     return SyncPayload(
@@ -238,6 +299,11 @@ class SyncPayload {
       chapters: (j['chapters'] as List?)
               ?.whereType<Map>()
               .map((e) => SyncChapter.fromRow(Map<String, Object?>.from(e)))
+              .toList() ??
+          const [],
+      bookmarks: (j['bookmarks'] as List?)
+              ?.whereType<Map>()
+              .map((e) => SyncBookmark.fromRow(Map<String, Object?>.from(e)))
               .toList() ??
           const [],
       sources: j['sources'] is Map
@@ -290,6 +356,12 @@ class SyncPayload {
       chapters.putIfAbsent(c.key, () => c);
     }
 
+    // ---- 書籤：key 取聯集（同書同章同段只留一份） ----
+    final bookmarks = <String, SyncBookmark>{};
+    for (final b in [...older.bookmarks, ...newer.bookmarks]) {
+      bookmarks.putIfAbsent(b.key, () => b);
+    }
+
     // ---- 書源 ----
     final defs = <String, Map<String, Object?>>{};
     for (final d in [...older.sources.defs, ...newer.sources.defs]) {
@@ -316,6 +388,7 @@ class SyncPayload {
       exportedAt: DateTime.now().millisecondsSinceEpoch,
       books: byKey.values.toList(),
       chapters: chapters.values.toList(),
+      bookmarks: bookmarks.values.toList(),
       sources: SyncSources(
         defs: defs.values.toList(),
         customRules: rules.values.toList(),
@@ -354,6 +427,8 @@ class SyncPayload {
       totalChapters: base.totalChapters,
       lastChapterIndex: base.lastChapterIndex,
       lastOffset: base.lastOffset,
+      lastPara: base.lastPara,
+      lastParaFrac: base.lastParaFrac,
       lastReadAt: base.lastReadAt,
       pendingNew: base.pendingNew,
       addedAt: base.addedAt,
@@ -368,10 +443,19 @@ class SyncPayload {
       final reader = bx > by ? x : y;
       result.lastChapterIndex = reader.lastChapterIndex;
       result.lastOffset = reader.lastOffset;
+      result.lastPara = reader.lastPara;
+      result.lastParaFrac = reader.lastParaFrac;
       result.lastReadAt = reader.lastReadAt;
       result.pendingNew = reader.pendingNew;
     } else {
       result.pendingNew = x.pendingNew < y.pendingNew ? x.pendingNew : y.pendingNew;
+      // 舊版同步檔沒有段落欄位（lastPara = -1）：保有段落資料的那邊優先
+      if (result.lastPara < 0 && other.lastPara >= 0) {
+        result.lastChapterIndex = other.lastChapterIndex;
+        result.lastOffset = other.lastOffset;
+        result.lastPara = other.lastPara;
+        result.lastParaFrac = other.lastParaFrac;
+      }
     }
     result.addedAt ??= other.addedAt;
     if (result.totalChapters < other.totalChapters && other.deletedAt == null) {

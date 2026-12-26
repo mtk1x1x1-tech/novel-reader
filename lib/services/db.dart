@@ -18,7 +18,7 @@ class AppDatabase {
     final dir = await getDatabasesPath();
     return openDatabase(
       p.join(dir, 'novel_reader.db'),
-      version: 4,
+      version: 5,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE books(
@@ -31,6 +31,8 @@ class AppDatabase {
             total_chapters INTEGER DEFAULT 0,
             last_chapter_index INTEGER DEFAULT -1,
             last_offset REAL DEFAULT 0,
+            last_para INTEGER DEFAULT -1,
+            last_para_frac REAL DEFAULT 0,
             last_read_at INTEGER,
             pending_new INTEGER DEFAULT 0,
             added_at INTEGER, updated_at INTEGER,
@@ -52,6 +54,19 @@ class AppDatabase {
           )
         ''');
         await db.execute('CREATE INDEX idx_chapters_book ON chapters(book_id, idx)');
+        await db.execute('''
+          CREATE TABLE bookmarks(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            book_id INTEGER NOT NULL,
+            chapter_index INTEGER NOT NULL,
+            chapter_title TEXT,
+            para_index INTEGER NOT NULL,
+            preview TEXT,
+            created_at INTEGER NOT NULL,
+            UNIQUE(book_id, chapter_index, para_index)
+          )
+        ''');
+        await db.execute('CREATE INDEX idx_bookmarks_book ON bookmarks(book_id)');
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
@@ -68,6 +83,26 @@ class AppDatabase {
           // 書架分類：資料夾（書單）與標籤
           await db.execute('ALTER TABLE books ADD COLUMN folder TEXT');
           await db.execute('ALTER TABLE books ADD COLUMN tags TEXT');
+        }
+        if (oldVersion < 5) {
+          // 段落級閱讀進度（字級／主題改變也不跑位）＋多書籤
+          await db.execute(
+              'ALTER TABLE books ADD COLUMN last_para INTEGER DEFAULT -1');
+          await db.execute(
+              'ALTER TABLE books ADD COLUMN last_para_frac REAL DEFAULT 0');
+          await db.execute('''
+            CREATE TABLE bookmarks(
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              book_id INTEGER NOT NULL,
+              chapter_index INTEGER NOT NULL,
+              chapter_title TEXT,
+              para_index INTEGER NOT NULL,
+              preview TEXT,
+              created_at INTEGER NOT NULL,
+              UNIQUE(book_id, chapter_index, para_index)
+            )
+          ''');
+          await db.execute('CREATE INDEX idx_bookmarks_book ON bookmarks(book_id)');
         }
       },
     );
@@ -103,6 +138,8 @@ class AppDatabase {
     // 不覆蓋閱讀進度與徽章（row 裡的值來自記憶體模型，可能過期）
     row.remove('last_chapter_index');
     row.remove('last_offset');
+    row.remove('last_para');
+    row.remove('last_para_frac');
     row.remove('last_read_at');
     row.remove('pending_new');
     // 書單／標籤是使用者自己整理的，重新加入（或自動收藏）時不要清掉
@@ -146,6 +183,7 @@ class AppDatabase {
     final database = await db;
     final now = DateTime.now().millisecondsSinceEpoch;
     await database.delete('chapters', where: 'book_id = ?', whereArgs: [id]);
+    await database.delete('bookmarks', where: 'book_id = ?', whereArgs: [id]);
     await database.update(
         'books',
         {'deleted_at': now, 'updated_at': now, if (rev.isNotEmpty) 'rev': rev},
@@ -206,6 +244,56 @@ class AppDatabase {
     });
   }
 
+  /// 全部書籤（含所屬書的 source_id／book_key）→ 給同步匯出用
+  Future<List<Map<String, Object?>>> bookmarksForSync() async {
+    final database = await db;
+    return database.rawQuery('''
+      SELECT b.source_id AS source_id, b.book_key AS book_key,
+             bm.chapter_index AS chapter_index, bm.chapter_title AS chapter_title,
+             bm.para_index AS para_index, bm.preview AS preview,
+             bm.created_at AS created_at
+      FROM bookmarks bm JOIN books b ON b.id = bm.book_id
+      WHERE b.deleted_at IS NULL
+    ''');
+  }
+
+  /// 套用同步來的書籤：只補本機沒有的（同書同章同段不重複），不刪本機的
+  Future<void> applySyncedBookmarks(List<Map<String, Object?>> rows) async {
+    if (rows.isEmpty) return;
+    final database = await db;
+    await database.transaction((txn) async {
+      final cache = <String, int?>{};
+      for (final r in rows) {
+        final sid = r['source_id'];
+        final bk = r['book_key'];
+        final cacheKey = '$sid\u0001$bk';
+        var bookId = cache[cacheKey];
+        if (bookId == null && !cache.containsKey(cacheKey)) {
+          final found = await txn.query('books',
+              columns: ['id'],
+              where: 'source_id = ? AND book_key = ? AND deleted_at IS NULL',
+              whereArgs: [sid, bk],
+              limit: 1);
+          bookId = found.isEmpty ? null : found.first['id'] as int;
+          cache[cacheKey] = bookId;
+        }
+        if (bookId == null) continue;
+        await txn.insert(
+            'bookmarks',
+            {
+              'book_id': bookId,
+              'chapter_index': (r['chapter_index'] as num?)?.toInt() ?? 0,
+              'chapter_title': r['chapter_title'],
+              'para_index': (r['para_index'] as num?)?.toInt() ?? 0,
+              'preview': r['preview'],
+              'created_at': (r['created_at'] as num?)?.toInt() ??
+                  DateTime.now().millisecondsSinceEpoch,
+            },
+            conflictAlgorithm: ConflictAlgorithm.ignore);
+      }
+    });
+  }
+
   /// 補上遠端有、本機沒有的章節（不含內文；已有的話保留本機下載內容）
   /// 忽略已刪除（有墓碑）的書，避免同步復活被刪除書籍的章節
   Future<void> applySyncedChapters(List<Map<String, Object?>> rows) async {
@@ -260,8 +348,9 @@ class AppDatabase {
     await database.transaction((txn) async {
       for (final r in rows) {
         final id = r['id'] as int;
-        // 只刪除章節內容，書本寫入墓碑
+        // 只刪除章節內容與書籤，書本寫入墓碑
         await txn.delete('chapters', where: 'book_id = ?', whereArgs: [id]);
+        await txn.delete('bookmarks', where: 'book_id = ?', whereArgs: [id]);
         await txn.update('books',
             {'deleted_at': now, 'updated_at': now, 'rev': ''},
             where: 'id = ?', whereArgs: [id]);
@@ -316,6 +405,8 @@ class AppDatabase {
     final now = DateTime.now().millisecondsSinceEpoch;
     await database.transaction((txn) async {
       await txn.delete('chapters', where: 'book_id = ?', whereArgs: [id]);
+      // 換源後章節順序不同，舊書籤的章節索引全部失效 → 清掉
+      await txn.delete('bookmarks', where: 'book_id = ?', whereArgs: [id]);
       await txn.update(
           'books',
           {
@@ -324,6 +415,8 @@ class AppDatabase {
             'total_chapters': 0,
             'last_chapter_index': -1,
             'last_offset': 0.0,
+            'last_para': -1,
+            'last_para_frac': 0.0,
             'pending_new': 0,
             'deleted_at': null,
             'updated_at': now,
@@ -334,12 +427,67 @@ class AppDatabase {
     return true;
   }
 
-  Future<void> setReadingPosition(int id, int chapterIndex, double offset) async {
+  /// 更新閱讀進度。[para]／[paraFrac] 是段落索引與段內偏移（-1／0 = 未記錄，退回捲動比例 [offset]）
+  Future<void> setReadingPosition(int id, int chapterIndex, double offset,
+      {int para = -1, double paraFrac = 0}) async {
     await updateBookFields(id, {
       'last_chapter_index': chapterIndex,
       'last_offset': offset,
+      'last_para': para,
+      'last_para_frac': paraFrac,
       'last_read_at': DateTime.now().millisecondsSinceEpoch,
     });
+  }
+
+  // ---------- 書籤 ----------
+
+  /// 新增書籤（同書同章同段已存在就沿用舊的，不重複建立），回傳 id
+  Future<int> addBookmark(Bookmark b) async {
+    final database = await db;
+    final existing = await database.query('bookmarks',
+        columns: ['id'],
+        where: 'book_id = ? AND chapter_index = ? AND para_index = ?',
+        whereArgs: [b.bookId, b.chapterIndex, b.paraIndex],
+        limit: 1);
+    if (existing.isNotEmpty) return existing.first['id'] as int;
+    final row = b.toRow()..remove('id');
+    return database.insert('bookmarks', row);
+  }
+
+  Future<void> removeBookmark(int id) async {
+    final database = await db;
+    await database.delete('bookmarks', where: 'id = ?', whereArgs: [id]);
+  }
+
+  /// 一本書的所有書籤（章節順序、段內順序）
+  Future<List<Bookmark>> bookmarksOf(int bookId) async {
+    final database = await db;
+    final rows = await database.query('bookmarks',
+        where: 'book_id = ?',
+        whereArgs: [bookId],
+        orderBy: 'chapter_index ASC, para_index ASC');
+    return rows.map(Bookmark.fromRow).toList();
+  }
+
+  /// 全部書籤＋所屬書籍（總覽頁用；已刪除的書不算）
+  Future<List<BookmarkWithBook>> allBookmarks() async {
+    final database = await db;
+    final rows = await database.query('bookmarks', orderBy: 'created_at DESC, id DESC');
+    if (rows.isEmpty) return const [];
+    final books = await database.query('books', where: 'deleted_at IS NULL');
+    final byId = <int, Book>{};
+    for (final r in books) {
+      final b = Book.fromRow(r);
+      if (b.id != null) byId[b.id!] = b;
+    }
+    final out = <BookmarkWithBook>[];
+    for (final r in rows) {
+      final bm = Bookmark.fromRow(r);
+      final b = byId[bm.bookId];
+      if (b == null) continue;
+      out.add(BookmarkWithBook(bookmark: bm, book: b));
+    }
+    return out;
   }
 
   /// 有新章節（背景檢查/書架掃描時累加，徽章用）

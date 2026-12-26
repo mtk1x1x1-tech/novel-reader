@@ -47,6 +47,7 @@ class _BookDetailPageState extends State<BookDetailPage> {
   bool _reversed = false;
   String? _orderKey; // "sourceId:bookKey"，用來記住這本書的目錄排序
   int _downloaded = 0;
+  List<Bookmark> _bookmarks = []; // 這本書的書籤（段落級，從閱讀器長按加入）
 
 
   final ScrollController _listCtrl = ScrollController();
@@ -139,6 +140,7 @@ class _BookDetailPageState extends State<BookDetailPage> {
       _book = await _library.findById(b.id!);
     }
     _chapters = chapters;
+    _bookmarks = await _library.bookmarksOf(b.id!);
     _applySavedOrder();
   }
 
@@ -146,11 +148,34 @@ class _BookDetailPageState extends State<BookDetailPage> {
   Future<Book> _addToShelf() async {
     final b = _book!;
     final saved = await _library.saveBookWithToc(b, _chapters);
-    setState(() {
-      _book = saved;
-      _inShelf = true;
-    });
+    _bookmarks = await _library.bookmarksOf(saved.id!);
+    if (mounted) {
+      setState(() {
+        _book = saved;
+        _inShelf = true;
+      });
+    }
     return saved;
+  }
+
+  /// 從閱讀器回來後，重新讀取進度與書籤（可能在裡面新增／移除了書籤）
+  Future<void> _refreshAfterReading() async {
+    final id = _book?.id;
+    if (id == null) return;
+    final fresh = await _library.findById(id);
+    final bms = await _library.bookmarksOf(id);
+    if (!mounted) return;
+    setState(() {
+      if (fresh != null) _book = fresh;
+      _bookmarks = bms;
+    });
+  }
+
+  Future<void> _removeBookmark(Bookmark bm) async {
+    if (bm.id == null) return;
+    await _library.removeBookmark(bm.id!);
+    if (!mounted) return;
+    setState(() => _bookmarks.removeWhere((b) => b.id == bm.id));
   }
 
   /// 點封面 → 更換封面（要已加入書架才能存）
@@ -182,9 +207,10 @@ class _BookDetailPageState extends State<BookDetailPage> {
         idx = b.lastChapterIndex;
       }
       if (!mounted) return;
-      Navigator.of(context).push(MaterialPageRoute(
+      await Navigator.of(context).push(MaterialPageRoute(
         builder: (_) => ReaderPage(book: b, chapters: _chapters, initialIndex: idx),
       ));
+      await _refreshAfterReading();
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
@@ -405,16 +431,22 @@ class _BookDetailPageState extends State<BookDetailPage> {
     );
   }
 
-  Future<void> _openChapter(int idx) async {
+  Future<void> _openChapter(int idx, {int? para}) async {
     if (_busy) return;
     setState(() => _busy = true);
     try {
       Book b = _book!;
       if (!_inShelf) b = await _addToShelf();
       if (!mounted) return;
-      Navigator.of(context).push(MaterialPageRoute(
-        builder: (_) => ReaderPage(book: b, chapters: _chapters, initialIndex: idx),
+      await Navigator.of(context).push(MaterialPageRoute(
+        builder: (_) => ReaderPage(
+          book: b,
+          chapters: _chapters,
+          initialIndex: idx,
+          initialPara: para,
+        ),
       ));
+      await _refreshAfterReading();
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
@@ -423,6 +455,48 @@ class _BookDetailPageState extends State<BookDetailPage> {
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  /// 我的書籤清單（段落級）：點擊跳到該章該段，右鍵刪除
+  Widget _myBookmarksList(ThemeData theme) {
+    if (_bookmarks.isEmpty) return const SizedBox.shrink();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(top: 8, bottom: 2),
+          child: Text('我的書籤（${_bookmarks.length}）',
+              style: theme.textTheme.bodySmall),
+        ),
+        for (final bm in _bookmarks)
+          ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.bookmark, size: 18, color: theme.colorScheme.primary),
+            title: Text(
+              '第 ${bm.chapterIndex + 1} 章・第 ${bm.paraIndex + 1} 段',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+            ),
+            subtitle: Text(
+              bm.preview,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 12),
+            ),
+            trailing: IconButton(
+              tooltip: '刪除書籤',
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.close, size: 18),
+              onPressed: _busy ? null : () => _removeBookmark(bm),
+            ),
+            onTap: _busy
+                ? null
+                : () => _openChapter(bm.chapterIndex, para: bm.paraIndex),
+          ),
+      ],
+    );
   }
 
   /// 書籤區：顯示上次讀到第幾章（可直接續讀），並提供前後各一章快速選取
@@ -434,16 +508,25 @@ class _BookDetailPageState extends State<BookDetailPage> {
 
     if (!hasLast) {
       return Card(
-        child: ListTile(
-          leading: const Icon(Icons.bookmark_border),
-          title: const Text('書籤'),
-          subtitle: const Text('還沒有閱讀紀錄；點下方任一章開始閱讀'),
-          trailing: n > 0
-              ? TextButton(
-                  onPressed: _busy ? null : () => _openChapter(0),
-                  child: const Text('從第 1 章'),
-                )
-              : null,
+        child: Column(
+          children: [
+            ListTile(
+              leading: const Icon(Icons.bookmark_border),
+              title: const Text('書籤'),
+              subtitle: const Text('還沒有閱讀紀錄；點下方任一章開始閱讀'),
+              trailing: n > 0
+                  ? TextButton(
+                      onPressed: _busy ? null : () => _openChapter(0),
+                      child: const Text('從第 1 章'),
+                    )
+                  : null,
+            ),
+            if (_bookmarks.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 12, 8),
+                child: _myBookmarksList(theme),
+              ),
+          ],
         ),
       );
     }
@@ -484,7 +567,9 @@ class _BookDetailPageState extends State<BookDetailPage> {
                 const SizedBox(width: 10),
                 Flexible(
                   child: Text(
-                    book.lastOffset > 0.02 ? '（會回到上次的位置）' : '',
+                    (book.lastPara >= 0 || book.lastOffset > 0.02)
+                        ? '（會回到上次的段落）'
+                        : '',
                     style: theme.textTheme.bodySmall,
                   ),
                 ),
@@ -517,6 +602,7 @@ class _BookDetailPageState extends State<BookDetailPage> {
                 ),
                 onTap: () => _openChapter(i),
               ),
+            _myBookmarksList(theme),
           ],
         ),
       ),

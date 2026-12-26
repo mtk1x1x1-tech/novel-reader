@@ -138,12 +138,15 @@ class SyncService extends ChangeNotifier {
     final chapters = syncChapters
         ? (await db.chaptersForSync()).map(SyncChapter.fromRow).toList()
         : <SyncChapter>[];
+    final bookmarks =
+        (await db.bookmarksForSync()).map(SyncBookmark.fromRow).toList();
     return SyncPayload(
       deviceId: deviceId,
       deviceName: deviceName,
       exportedAt: DateTime.now().millisecondsSinceEpoch,
       books: books,
       chapters: chapters,
+      bookmarks: bookmarks,
       sources: SyncSources(
         defs: defStore.defs.map((d) => d.toJson()).toList(),
         customRules: customStore.rules.map((r) => r.toJson()).toList(),
@@ -168,6 +171,9 @@ class SyncService extends ChangeNotifier {
     await db.applySyncedBooks(p.books.map((b) => b.toRow()).toList());
     if (syncChapters && p.chapters.isNotEmpty) {
       await db.applySyncedChapters(p.chapters.map((c) => c.toRow()).toList());
+    }
+    if (p.bookmarks.isNotEmpty) {
+      await db.applySyncedBookmarks(p.bookmarks.map((b) => b.toRow()).toList());
     }
 
     // 書源設定檔 / 自訂書源

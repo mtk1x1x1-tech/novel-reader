@@ -110,15 +110,29 @@ class LibraryService extends ChangeNotifier {
     return chapters.length;
   }
 
-  /// 靜默更新閱讀位置（不觸發 UI 重建；返回書架時再通知）
-  Future<void> setReadingPosition(int bookId, int chapterIndex, double offset) async {
-    await _db.setReadingPosition(bookId, chapterIndex, offset);
+  /// 靜默更新閱讀位置（不觸發 UI 重建；返回書架時再通知）。
+  /// [para]／[paraFrac] 是段落索引與段內偏移（-1／0 = 未記錄，只存捲動比例）
+  Future<void> setReadingPosition(int bookId, int chapterIndex, double offset,
+      {int para = -1, double paraFrac = 0}) async {
+    await _db.setReadingPosition(bookId, chapterIndex, offset,
+        para: para, paraFrac: paraFrac);
     final i = books.indexWhere((b) => b.id == bookId);
     if (i >= 0) {
       books[i].lastChapterIndex = chapterIndex;
       books[i].lastOffset = offset;
+      books[i].lastPara = para;
+      books[i].lastParaFrac = paraFrac;
     }
   }
+
+  /// 一本書的所有書籤
+  Future<List<Bookmark>> bookmarksOf(int bookId) => _db.bookmarksOf(bookId);
+
+  /// 新增書籤，回傳 id（同段重複加入會回傳既有 id）
+  Future<int> addBookmark(Bookmark bm) => _db.addBookmark(bm);
+
+  /// 刪除書籤
+  Future<void> removeBookmark(int id) => _db.removeBookmark(id);
 
   /// 通知書架更新閱讀進度顯示（離開閱讀器時呼叫）
   void notifyUI() => notifyListeners();
