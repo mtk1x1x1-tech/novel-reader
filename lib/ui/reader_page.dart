@@ -11,6 +11,7 @@ import '../services/library_service.dart';
 import '../services/settings.dart';
 import '../services/tts_controller.dart';
 import '../sources/source_registry.dart';
+import 'chapter_drawer.dart';
 import 'guards.dart';
 
 /// 閱讀器：離線閱讀、字體縮放、五色+自動主題、點擊切換工具列、
@@ -42,9 +43,13 @@ class _ReaderPageState extends State<ReaderPage> {
   String? _error;
   bool _barsVisible = false;
 
+  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   final ScrollController _scroll = ScrollController();
   Timer? _saveTimer;
   bool _restoredInitial = false;
+
+  /// 全書閱讀進度 0~1（章節位置＋章內捲動比例），給底部進度條用
+  final ValueNotifier<double> _progress = ValueNotifier<double>(0.0);
 
   /// 第一次載入要直接跳到的段落（從書籤進入時用；用完清掉）
   int? _jumpPara;
@@ -120,6 +125,7 @@ class _ReaderPageState extends State<ReaderPage> {
     _ttsCtl.dispose();
     _saveTimer?.cancel();
     _scroll.dispose();
+    _progress.dispose();
     WakelockPlus.disable();
     // 通知書架更新閱讀進度顯示
     _library.notifyUI();
@@ -128,11 +134,34 @@ class _ReaderPageState extends State<ReaderPage> {
 
   void _onScroll() {
     if (!_scroll.hasClients) return;
+    _updateProgress();
     // 手動捲動時不與自動捲動衝突（自動捲動本身也會觸發 listener，這裡只做進度保存）
     _saveTimer?.cancel();
     _saveTimer = Timer(const Duration(milliseconds: 400), () {
       _savePosition();
     });
+  }
+
+  /// 更新全書進度（目前章節 + 章內捲動比例）／章節位置
+  void _updateProgress() {
+    final total = widget.chapters.length;
+    if (total <= 0) return;
+    double frac = 0;
+    if (_scroll.hasClients) {
+      final max = _scroll.position.maxScrollExtent;
+      frac = max > 0 ? (_scroll.offset / max).clamp(0.0, 1.0) : 0.0;
+    }
+    _progress.value = ((_idx + frac) / total).clamp(0.0, 1.0);
+  }
+
+  void _openToc() {
+    FocusScope.of(context).unfocus();
+    _scaffoldKey.currentState?.openEndDrawer();
+  }
+
+  void _pickChapter(int idx) {
+    if (idx == _idx) return;
+    _loadChapter(idx);
   }
 
   /// 目前捲動位置在「內容座標」中最靠近畫面上緣的段落 → (段落索引, 段內偏移 0~1)。
@@ -251,6 +280,7 @@ class _ReaderPageState extends State<ReaderPage> {
       _content = null;
       _idx = idx;
     });
+    _updateProgress();
     final ch = widget.chapters[idx];
     final bookId = widget.book.id;
     if (bookId == null) return false;
@@ -303,6 +333,10 @@ class _ReaderPageState extends State<ReaderPage> {
         if (!mounted || _restoredInitial) return;
         _restoredInitial = true;
         _restoreScroll(restorePara, restoreFrac, restoreOffset);
+        _updateProgress();
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _updateProgress();
       });
       _library.setReadingPosition(
         bookId,
@@ -811,7 +845,13 @@ class _ReaderPageState extends State<ReaderPage> {
     final book = widget.book;
 
     return Scaffold(
+      key: _scaffoldKey,
       backgroundColor: theme.bg,
+      endDrawer: ChapterDrawer(
+        chapters: widget.chapters,
+        currentIndex: _idx,
+        onPick: _pickChapter,
+      ),
       body: SafeArea(
         child: Stack(
           children: [
@@ -857,6 +897,11 @@ class _ReaderPageState extends State<ReaderPage> {
                             ],
                           ),
                         ),
+                        IconButton(
+                          tooltip: '目錄',
+                          icon: Icon(Icons.toc, color: theme.fg),
+                          onPressed: _openToc,
+                        ),
                       ],
                     ),
                   ),
@@ -877,55 +922,85 @@ class _ReaderPageState extends State<ReaderPage> {
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        // 章節鍵：第一章 → 【已經是第一章】【回到目錄】【下一章】
-                        //         最後一章 → 【上一章】【這是最後一章】【回到目錄】
+                        // 全書進度：章節位置＋章內捲動比例＋目前段落／總段數
+                        ValueListenableBuilder<double>(
+                          valueListenable: _progress,
+                          builder: (_, v, _) {
+                            final total = widget.chapters.length;
+                            final nParas = _content?.paragraphs.length ?? 0;
+                            final within = total == 0
+                                ? 0.0
+                                : (v * total - _idx).clamp(0.0, 1.0);
+                            final para = nParas == 0
+                                ? 0
+                                : (within * nParas)
+                                        .floor()
+                                        .clamp(0, nParas - 1) +
+                                    1;
+                            return Padding(
+                              padding: const EdgeInsets.fromLTRB(8, 4, 8, 2),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: ClipRRect(
+                                      borderRadius: BorderRadius.circular(2),
+                                      child: LinearProgressIndicator(
+                                        value: v,
+                                        minHeight: 3,
+                                        backgroundColor:
+                                            theme.fg.withValues(alpha: 0.12),
+                                        color: theme.fg.withValues(alpha: 0.6),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    '${(v * 100).round()}%・第 ${_idx + 1}/$total 章'
+                                    '${nParas > 0 ? '・第 $para/$nParas 段' : ''}',
+                                    style: TextStyle(
+                                      color: theme.fg.withValues(alpha: 0.75),
+                                      fontSize: 11,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+                        // 章節鍵：第一章 → 【已經是第一章】【目錄】【下一章】
+                        //         最後一章 → 【上一章】【目錄】【這是最後一章】
                         Row(
                           children: [
                             Expanded(
-                              child: _isLastChapter
+                              child: _idx <= 0
                                   ? _chapterNavButton(
                                       theme: theme,
-                                      label: '上一章',
-                                      onTap: () => _go(-1),
-                                    )
-                                  : _idx <= 0
-                                      ? _chapterNavButton(
-                                          theme: theme,
-                                          label: '已經是第一章',
-                                          isHint: true,
-                                        )
-                                      : _chapterNavButton(
-                                          theme: theme,
-                                          label: '上一章',
-                                          onTap: () => _go(-1),
-                                        ),
-                            ),
-                            // 中間鍵：最後一章時是「這是最後一章」的提示文字，
-                            // 其餘情況是「回到目錄」
-                            Expanded(
-                              flex: _isLastChapter ? 5 : 4,
-                              child: _isLastChapter
-                                  ? _chapterNavButton(
-                                      theme: theme,
-                                      label: '這是最後一章',
+                                      label: '已經是第一章',
                                       isHint: true,
                                     )
                                   : _chapterNavButton(
                                       theme: theme,
-                                      label: '回到目錄',
-                                      onTap: () =>
-                                          Navigator.of(context).pop(),
+                                      label: '上一章',
+                                      onTap: () => _go(-1),
                                     ),
                             ),
-                            // 右鍵：最後一章時是「回到目錄」，其餘是「下一章」
+                            // 中間鍵：開啟目錄抽屜（點章節直接跳章）
+                            Expanded(
+                              flex: 4,
+                              child: _chapterNavButton(
+                                theme: theme,
+                                label: '目錄',
+                                onTap: _openToc,
+                              ),
+                            ),
+                            // 右鍵：有下一章就「下一章」，最後一章顯示提示
                             Expanded(
                               flex: 4,
                               child: _isLastChapter
                                   ? _chapterNavButton(
                                       theme: theme,
-                                      label: '回到目錄',
-                                      onTap: () =>
-                                          Navigator.of(context).pop(),
+                                      label: '這是最後一章',
+                                      isHint: true,
                                     )
                                   : _chapterNavButton(
                                       theme: theme,
@@ -1016,10 +1091,17 @@ class _ReaderPageState extends State<ReaderPage> {
                                   ? () => _settings.setFontSize(fontSize + 1)
                                   : null,
                             ),
-                            const Spacer(),
-                            Text('第 ${_idx + 1} / ${widget.chapters.length} 章',
-                                style: TextStyle(color: theme.fg, fontSize: 12)),
-                            const Spacer(),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                _content?.title ?? '',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                textAlign: TextAlign.center,
+                                style: TextStyle(color: theme.fg, fontSize: 12),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
                             TextButton(
                               onPressed: () => _settings
                                   .setThemeIndex((_settings.themeIndex + 1) % _themes.length),
