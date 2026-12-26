@@ -10,6 +10,7 @@ on:
       - 'assets/**'
       - 'pubspec.yaml'
       - 'pubspec.lock'
+      - '.github/workflows/android.yml'
 
 jobs:
   apk:
@@ -70,3 +71,33 @@ jobs:
           name: novel-reader-apk
           path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
+
+  # 建立／更新 GitHub Release（v1.9.x 之前都是手動傳，現在自動化）
+  # concurrency 與 iOS 的 release job 共用：避免兩個 workflow 同時打 Release API
+  release-apk:
+    needs: apk
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: gh-release
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: novel-reader-apk
+
+      - name: 建立／更新 Release 並上傳 APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          VER=$(sed -nE 's/^version:[[:space:]]*([0-9]+\.[0-9]+\.[0-9]+)\+.*/\1/p' pubspec.yaml | head -1)
+          TAG="v$VER"
+          NOTES=$(python3 -c "import re;t=open('lib/app_info.dart',encoding='utf-8').read();m=re.search(r'appBuildNote\s*=\s*(.*?);\n',t,re.S);parts=re.findall(r\"'([^']*)'\",m.group(1)) if m else [];print(''.join(parts).strip())")
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "$TAG" --notes "$NOTES"
+          else
+            gh release edit "$TAG" --title "$TAG" --notes "$NOTES" || true
+          fi
+          gh release upload "$TAG" app-release.apk --clobber
