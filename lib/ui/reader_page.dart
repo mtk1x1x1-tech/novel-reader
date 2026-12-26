@@ -2,11 +2,13 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../models/models.dart';
 import '../services/db.dart';
+import '../services/hardware_keys.dart';
 import '../services/library_service.dart';
 import '../services/settings.dart';
 import '../services/tts_controller.dart';
@@ -48,6 +50,13 @@ class _ReaderPageState extends State<ReaderPage> {
   final ScrollController _scroll = ScrollController();
   Timer? _saveTimer;
   bool _restoredInitial = false;
+
+  // ---- 下一章預抓 ----
+  Timer? _prefetchTimer;
+  int _prefetchGen = 0;
+
+  // ---- 音量鍵／硬體鍵翻頁 ----
+  bool _volKeysOn = false;
 
   /// 全書閱讀進度 0~1（章節位置＋章內捲動比例），給底部進度條用
   final ValueNotifier<double> _progress = ValueNotifier<double>(0.0);
@@ -113,6 +122,12 @@ class _ReaderPageState extends State<ReaderPage> {
       if (mounted) setState(() {});
     });
     _scroll.addListener(_onScroll);
+    // 硬體翻頁：Android 音量鍵／藍牙翻頁器走平台通道，方向鍵／PageUp/Down 走鍵盤事件
+    HardwareKeys.setHandler(_onVolumeKey);
+    HardwareKeyboard.instance.addHandler(_onHardwareKey);
+    _volKeysOn = Provider.of<SettingsService>(context, listen: false)
+        .volumeKeyPageTurn;
+    HardwareKeys.setEnabled(_volKeysOn);
     _loadChapter(_idx);
     // 螢幕常亮
     if (_settings.keepScreenOn) {
@@ -123,6 +138,11 @@ class _ReaderPageState extends State<ReaderPage> {
   @override
   void dispose() {
     _stopAutoScroll();
+    _prefetchTimer?.cancel();
+    _prefetchGen++;
+    HardwareKeys.setEnabled(false);
+    HardwareKeys.setHandler(null);
+    HardwareKeyboard.instance.removeHandler(_onHardwareKey);
     _ttsCtl.dispose();
     _saveTimer?.cancel();
     _scroll.dispose();
@@ -131,6 +151,87 @@ class _ReaderPageState extends State<ReaderPage> {
     // 通知書架更新閱讀進度顯示
     _library.notifyUI();
     super.dispose();
+  }
+
+  /// 設定開啟時才啟用音量鍵翻頁（關閉後音量鍵恢復調整音量）
+  void _syncVolumeKeys(bool enabled) {
+    if (_volKeysOn == enabled) return;
+    _volKeysOn = enabled;
+    HardwareKeys.setEnabled(enabled);
+  }
+
+  void _onVolumeKey(int dir) {
+    if (mounted) _pageTurn(dir);
+  }
+
+  /// 硬體鍵盤／藍牙翻頁器：方向鍵、PageUp/PageDown、空白鍵
+  bool _onHardwareKey(KeyEvent e) {
+    if (e is! KeyDownEvent || !_volKeysOn) return false;
+    final k = e.logicalKey;
+    if (k == LogicalKeyboardKey.arrowLeft ||
+        k == LogicalKeyboardKey.arrowUp ||
+        k == LogicalKeyboardKey.pageUp) {
+      _pageTurn(-1);
+      return true;
+    }
+    if (k == LogicalKeyboardKey.arrowRight ||
+        k == LogicalKeyboardKey.arrowDown ||
+        k == LogicalKeyboardKey.pageDown ||
+        k == LogicalKeyboardKey.space) {
+      _pageTurn(1);
+      return true;
+    }
+    return false;
+  }
+
+  /// 翻頁：dir < 0 上一頁、dir > 0 下一頁（捲動約 0.9 個畫面，保留一點前文）。
+  /// 已在章首／章尾時直接換到上／下一章。
+  void _pageTurn(int dir) {
+    if (_loading || _content == null) return;
+    if (!_scroll.hasClients) return;
+    final pos = _scroll.position;
+    final max = pos.maxScrollExtent;
+    final extent = pos.viewportDimension * 0.9;
+    if (dir > 0) {
+      if (pos.pixels >= max - 2) {
+        _go(1);
+        return;
+      }
+      _scroll.animateTo((pos.pixels + extent).clamp(0.0, max),
+          duration: const Duration(milliseconds: 220), curve: Curves.easeOut);
+    } else {
+      if (pos.pixels <= 2) {
+        _go(-1);
+        return;
+      }
+      _scroll.animateTo((pos.pixels - extent).clamp(0.0, max),
+          duration: const Duration(milliseconds: 220), curve: Curves.easeOut);
+    }
+  }
+
+  /// 閒置時先抓下一章存進 DB：翻到下一章（含 TTS 跨章）可以秒開。
+  /// 預抓失敗（需 Cloudflare 驗證等）只吞掉，等真的翻到時再走正常流程。
+  void _schedulePrefetch(int nextIdx) {
+    _prefetchTimer?.cancel();
+    final gen = ++_prefetchGen;
+    if (nextIdx >= widget.chapters.length) return;
+    final bookId = widget.book.id;
+    if (bookId == null) return;
+    _prefetchTimer = Timer(const Duration(seconds: 2), () async {
+      if (!mounted || gen != _prefetchGen) return;
+      final ch = widget.chapters[nextIdx];
+      try {
+        final cached = await _db.getChapterContent(bookId, ch.key);
+        if (cached != null) return;
+        final source = _registry.byId(widget.book.sourceId);
+        final fresh = await source.chapterContent(widget.book.bookKey, ch.key);
+        if (!mounted || gen != _prefetchGen) return;
+        await _db.saveChapterContent(bookId, ch.key, fresh.paragraphs);
+        ch.downloaded = true;
+      } catch (_) {
+        // 背景預抓失敗不影響閱讀
+      }
+    });
   }
 
   void _onScroll() {
@@ -350,6 +451,7 @@ class _ReaderPageState extends State<ReaderPage> {
         para: restorePara ?? -1,
         paraFrac: restoreFrac,
       );
+      _schedulePrefetch(idx + 1);
       return true;
     } catch (e) {
       if (!mounted) return false;
@@ -484,6 +586,156 @@ class _ReaderPageState extends State<ReaderPage> {
     _autoTimer?.cancel();
     _autoTimer = null;
     if (mounted) setState(() { _autoSpeed = 0; _autoLevel = 0; });
+  }
+
+  // ================= 排版設定 =================
+
+  /// 排版設定：字體、行距、段距、左右邊距、音量鍵翻頁
+  Future<void> _showLayoutSettings() async {
+    final settings = Provider.of<SettingsService>(context, listen: false);
+    var lineH = settings.lineHeight;
+    var paraGap = settings.paraSpacing;
+    var margin = settings.pageMargin;
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (c) => StatefulBuilder(
+        builder: (c, setSheet) {
+          Widget sliderRow({
+            required String label,
+            required double value,
+            required double min,
+            required double max,
+            required int divisions,
+            required String display,
+            required ValueChanged<double> onChanged,
+            required ValueChanged<double> onChangeEnd,
+          }) {
+            return Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Row(
+                children: [
+                  SizedBox(width: 64, child: Text(label)),
+                  Expanded(
+                    child: Slider(
+                      value: value.clamp(min, max),
+                      min: min,
+                      max: max,
+                      divisions: divisions,
+                      onChanged: onChanged,
+                      onChangeEnd: onChangeEnd,
+                    ),
+                  ),
+                  SizedBox(
+                    width: 44,
+                    child: Text(display, textAlign: TextAlign.right),
+                  ),
+                ],
+              ),
+            );
+          }
+
+          return SafeArea(
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Padding(
+                    padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
+                    child: Text('排版設定',
+                        style: TextStyle(
+                            fontSize: 16, fontWeight: FontWeight.bold)),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+                    child: Row(
+                      children: [
+                        const SizedBox(width: 64, child: Text('字體')),
+                        Expanded(
+                          child: SegmentedButton<int>(
+                            segments: [
+                              for (var i = 0;
+                                  i < SettingsService.readerFontNames.length;
+                                  i++)
+                                ButtonSegment(
+                                  value: i,
+                                  label: Text(
+                                      SettingsService.readerFontNames[i]),
+                                ),
+                            ],
+                            selected: {settings.readerFontIndex},
+                            onSelectionChanged: (v) async {
+                              await settings.setReaderFontIndex(v.first);
+                              setSheet(() {});
+                            },
+                            showSelectedIcon: false,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  sliderRow(
+                    label: '行距',
+                    value: lineH,
+                    min: SettingsService.lineHeightMin,
+                    max: SettingsService.lineHeightMax,
+                    divisions: 12,
+                    display: lineH.toStringAsFixed(1),
+                    onChanged: (v) => setSheet(() => lineH = v),
+                    onChangeEnd: (v) {
+                      lineH = v;
+                      settings.setLineHeight(v);
+                    },
+                  ),
+                  sliderRow(
+                    label: '段距',
+                    value: paraGap,
+                    min: SettingsService.paraSpacingMin,
+                    max: SettingsService.paraSpacingMax,
+                    divisions: 12,
+                    display: paraGap.round().toString(),
+                    onChanged: (v) => setSheet(() => paraGap = v),
+                    onChangeEnd: (v) {
+                      paraGap = v;
+                      settings.setParaSpacing(v);
+                    },
+                  ),
+                  sliderRow(
+                    label: '左右邊距',
+                    value: margin,
+                    min: SettingsService.pageMarginMin,
+                    max: SettingsService.pageMarginMax,
+                    divisions: 12,
+                    display: margin.round().toString(),
+                    onChanged: (v) => setSheet(() => margin = v),
+                    onChangeEnd: (v) {
+                      margin = v;
+                      settings.setPageMargin(v);
+                    },
+                  ),
+                  const Divider(height: 16),
+                  SwitchListTile(
+                    secondary: const Icon(Icons.swap_horiz),
+                    title: const Text('音量鍵／硬體鍵翻頁'),
+                    subtitle: const Text('Android：音量鍵、藍牙翻頁器、耳機上下首\n'
+                        '方向鍵／PageUp／PageDown 皆可翻頁（約 0.9 個畫面）'),
+                    isThreeLine: true,
+                    value: settings.volumeKeyPageTurn,
+                    onChanged: (v) async {
+                      await settings.setVolumeKeyPageTurn(v);
+                      setSheet(() {});
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
   }
 
   // ================= TTS 設定／選聲 UI =================
@@ -844,6 +1096,7 @@ class _ReaderPageState extends State<ReaderPage> {
     // 用 watch（不是 read）：設定被改時（字級、主題…）這個畫面要立刻重建，
     // 否則按了字級加減只有存檔生效，要重開 App 才看到變化。
     final settings = context.watch<SettingsService>();
+    _syncVolumeKeys(settings.volumeKeyPageTurn);
     final brightness = MediaQuery.of(context).platformBrightness;
     final theme = _resolveTheme(settings.themeIndex, brightness);
     final fontSize = settings.fontSize;
@@ -864,7 +1117,7 @@ class _ReaderPageState extends State<ReaderPage> {
             GestureDetector(
               behavior: HitTestBehavior.opaque,
               onTap: _onTapUp,
-              child: _buildContent(context, theme, fontSize),
+              child: _buildContent(context, theme, fontSize, settings),
             ),
             // 頂欄
             Positioned(
@@ -1096,17 +1349,25 @@ class _ReaderPageState extends State<ReaderPage> {
                                   ? () => _settings.setFontSize(fontSize + 1)
                                   : null,
                             ),
-                            const SizedBox(width: 8),
+                            const SizedBox(width: 4),
                             Expanded(
-                              child: Text(
-                                _content?.title ?? '',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                textAlign: TextAlign.center,
-                                style: TextStyle(color: theme.fg, fontSize: 12),
+                              child: Center(
+                                child: TextButton.icon(
+                                  onPressed: _showLayoutSettings,
+                                  icon: Icon(Icons.tune,
+                                      size: 18, color: theme.fg),
+                                  label: Text('排版',
+                                      style: TextStyle(
+                                          color: theme.fg, fontSize: 13)),
+                                  style: TextButton.styleFrom(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 8),
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                                ),
                               ),
                             ),
-                            const SizedBox(width: 8),
+                            const SizedBox(width: 4),
                             TextButton(
                               onPressed: () => _settings
                                   .setThemeIndex((_settings.themeIndex + 1) % _themes.length),
@@ -1173,9 +1434,15 @@ class _ReaderPageState extends State<ReaderPage> {
     );
   }
 
-  Widget _buildContent(
-      BuildContext context, ({String name, Color bg, Color fg}) theme, double fontSize) {
+  Widget _buildContent(BuildContext context,
+      ({String name, Color bg, Color fg}) theme, double fontSize,
+      SettingsService settings) {
     final fg = theme.fg;
+    final lineHeight = settings.lineHeight;
+    final paraSpacing = settings.paraSpacing;
+    final pageMargin = settings.pageMargin;
+    final fontFamily = settings.readerFontFamily;
+    final fontFallback = settings.readerFontFallback;
 
     if (_loading && _content == null) {
       return Center(child: CircularProgressIndicator(color: fg));
@@ -1208,20 +1475,29 @@ class _ReaderPageState extends State<ReaderPage> {
         child: Text(
           content.title,
           style: TextStyle(
-              color: fg, fontSize: fontSize + 2, fontWeight: FontWeight.bold),
+              color: fg,
+              fontSize: fontSize + 2,
+              fontWeight: FontWeight.bold,
+              fontFamily: fontFamily,
+              fontFamilyFallback: fontFallback),
         ),
       ),
       for (var i = 0; i < content.paragraphs.length; i++)
         Container(
           key: _paraKeys[i],
           color: i == _ttsCtl.paraIdx ? fg.withValues(alpha: 0.12) : null,
-          padding: const EdgeInsets.only(bottom: 10),
+          padding: EdgeInsets.only(bottom: paraSpacing),
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onLongPress: () => _onParaLongPress(i),
             child: Text(
               '\u3000\u3000${content.paragraphs[i]}',
-              style: TextStyle(color: fg, fontSize: fontSize, height: 1.7),
+              style: TextStyle(
+                  color: fg,
+                  fontSize: fontSize,
+                  height: lineHeight,
+                  fontFamily: fontFamily,
+                  fontFamilyFallback: fontFallback),
             ),
           ),
         ),
@@ -1256,7 +1532,7 @@ class _ReaderPageState extends State<ReaderPage> {
     // 段落數多也必須全部掛在樹上才量得到位置。
     return SingleChildScrollView(
       controller: _scroll,
-      padding: const EdgeInsets.symmetric(horizontal: 18),
+      padding: EdgeInsets.symmetric(horizontal: pageMargin),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: children,

@@ -552,6 +552,50 @@ class AppDatabase {
     return (r.first['n'] as int?) ?? 0;
   }
 
+  /// 離線容量統計：已下載章節的總 bytes 與章節數
+  Future<OfflineUsage> offlineUsage() async {
+    final database = await db;
+    final rows = await database.rawQuery(
+        'SELECT COUNT(*) AS chapters, '
+        'COALESCE(SUM(LENGTH(content)), 0) AS bytes '
+        'FROM chapters WHERE downloaded = 1 AND content IS NOT NULL');
+    final row = rows.isEmpty ? null : rows.first;
+    final chapters = (row?['chapters'] as int?) ?? 0;
+    final bytes = (row?['bytes'] as int?) ?? 0;
+    final booksRows = await database.rawQuery(
+        'SELECT COUNT(DISTINCT book_id) AS n FROM chapters '
+        'WHERE downloaded = 1 AND content IS NOT NULL');
+    final books = (booksRows.isEmpty ? 0 : (booksRows.first['n'] as int? ?? 0));
+    return OfflineUsage(bytes: bytes, chapters: chapters, books: books);
+  }
+
+  /// 某本書已下載章節的總 bytes（0 = 沒有下載內容）
+  Future<int> downloadedBytes(int bookId) async {
+    final database = await db;
+    final rows = await database.rawQuery(
+        'SELECT COALESCE(SUM(LENGTH(content)), 0) AS bytes '
+        'FROM chapters WHERE book_id = ? AND downloaded = 1 AND content IS NOT NULL',
+        [bookId]);
+    return rows.isEmpty ? 0 : (rows.first['bytes'] as int? ?? 0);
+  }
+
+  /// 清除一本書的已下載章節內容（保留目錄與閱讀進度／書籤），回傳清除的章節數
+  Future<int> clearDownloadedChapters(int bookId) async {
+    final database = await db;
+    final n = await database.rawUpdate(
+        'UPDATE chapters SET downloaded = 0, content = NULL '
+        'WHERE book_id = ? AND downloaded = 1',
+        [bookId]);
+    return n;
+  }
+
+  /// 清除所有已下載章節內容（保留目錄與閱讀進度／書籤），回傳清除的章節數
+  Future<int> clearAllDownloadedChapters() async {
+    final database = await db;
+    return database.rawUpdate(
+        'UPDATE chapters SET downloaded = 0, content = NULL WHERE downloaded = 1');
+  }
+
   Future<void> saveChapterContent(
       int bookId, String chapterKey, List<String> paragraphs) async {
     final database = await db;
@@ -579,5 +623,20 @@ class AppDatabase {
     } catch (_) {
       return null;
     }
+  }
+}
+
+/// 離線容量統計：已下載章節內容的總 bytes 與章節數
+class OfflineUsage {
+  final int bytes;
+  final int chapters;
+  final int books;
+  const OfflineUsage({required this.bytes, required this.chapters, required this.books});
+
+  /// 人類可讀的容量文字（KB / MB）
+  String get human {
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
   }
 }

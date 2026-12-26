@@ -85,6 +85,7 @@ class BackgroundChecker {
 
     var notified = 0;
     var cfBlocked = false;
+    final failed = <String>[];
     for (final b in books) {
       final id = b.id;
       if (id == null) continue;
@@ -101,6 +102,7 @@ class BackgroundChecker {
         cfBlocked = true; // 背景無法開 WebView，通知使用者回 App 驗證
       } catch (_) {
         // 單書失敗不中斷
+        failed.add(b.title);
       }
     }
     if (cfBlocked) {
@@ -108,6 +110,13 @@ class BackgroundChecker {
         id: 999,
         title: S.notifCfTitle,
         body: S.notifCfBody,
+      );
+    }
+    if (failed.isNotEmpty) {
+      await _showSimpleNotification(
+        id: 998,
+        title: '更新檢查失敗',
+        body: '${failed.length} 本無法更新：${failed.join('、')}（網路或站點問題），打開 App 重試',
       );
     }
   }

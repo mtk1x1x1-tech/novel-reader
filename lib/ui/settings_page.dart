@@ -1,13 +1,18 @@
 import 'dart:io';
 
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
 import '../app_info.dart';
 import '../l10n/strings.dart';
+import 'guards.dart';
 import '../services/background_checker.dart';
+import '../services/db.dart';
 import '../services/http_service.dart';
 import '../services/settings.dart';
 import 'source_manager_page.dart';
@@ -59,6 +64,85 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  /// 檢查新版本：打 GitHub Releases API，比對目前版本，有新版就開下載頁
+  /// （純手動觸發，不做遙測；API 回非 JSON 時退回 HTML 解析）
+  Future<void> _checkNewVersion(BuildContext context) async {
+    final http = context.read<HttpService>();
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final body = await http.get(
+        'https://api.github.com/repos/mtk1x1x1-tech/novel-reader/releases/latest',
+        userAgent: 'novel-reader',
+        detectCf: false,
+      );
+      String? latest;
+      String? url;
+      try {
+        final json = jsonDecode(body);
+        latest = (json['tag_name'] as String?)?.replaceFirst('v', '');
+        url = json['html_url'] as String?;
+      } catch (_) {
+        // 非 JSON（Accept 讓 GitHub 回了 HTML）→ 從頁面找第一個 vX.Y.Z
+        final m = RegExp(r'v(\d+\.\d+\.\d+)').firstMatch(body);
+        latest = m?.group(1);
+      }
+      if (!context.mounted) return;
+      if (latest == null || latest.isEmpty) {
+        messenger.showSnackBar(const SnackBar(content: Text('檢查失敗：找不到最新版本')));
+        return;
+      }
+      if (_compareVersion(latest, appVersion) <= 0) {
+        messenger.showSnackBar(
+            SnackBar(content: Text('已是最新版本 $latest')));
+        return;
+      }
+      await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: const Text('有新版本'),
+          content: Text('目前 $appVersion → 最新 $latest\n'
+              '要去下載頁下載安裝嗎？'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(c, false),
+                child: const Text('知道了')),
+            FilledButton(
+              onPressed: () async {
+                Navigator.pop(c, true);
+                final target = url ?? 'https://github.com/mtk1x1x1-tech/novel-reader/releases';
+                if (await launchUrl(Uri.parse(target),
+                    mode: LaunchMode.externalApplication)) {
+                  return;
+                }
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('無法開啟下載頁，請用瀏覽器打開 GitHub')));
+                }
+              },
+              child: const Text('去下載'),
+            ),
+          ],
+        ),
+      );
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('檢查失敗：${errMsg(e)}')));
+      }
+    }
+  }
+
+  /// 比對兩個版本（1.10.0 與 1.11.0）：>0 = a 較新、0 = 相同、<0 = a 較舊
+  static int _compareVersion(String a, String b) {
+    final pa = a.split('.').map((s) => int.tryParse(s) ?? 0).toList();
+    final pb = b.split('.').map((s) => int.tryParse(s) ?? 0).toList();
+    for (var i = 0; i < 3; i++) {
+      final x = i < pa.length ? pa[i] : 0;
+      final y = i < pb.length ? pb[i] : 0;
+      if (x != y) return x.compareTo(y);
+    }
+    return 0;
+  }
+
   /// 修復網頁元件（iOS/Android 通用）：一鍵重置內建瀏覽器能清的一切
   Future<void> _repairWebComponents(BuildContext context) async {
     final ok = await confirmDialog(
@@ -91,6 +175,34 @@ class _SettingsPageState extends State<SettingsPage> {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
           content: Text('已重置網頁元件。請完全關閉 App 再開一次。'),
           duration: Duration(seconds: 5)));
+    }
+  }
+
+  /// 離線容量管理：顯示已下載內容總佔用，確認後清除全部已下載內容
+  /// （保留目錄、閱讀進度與書籤，下次打開章節時重新抓）
+  Future<void> _manageOffline(BuildContext context) async {
+    final db = context.read<AppDatabase>();
+    final usage = await db.offlineUsage();
+    if (!context.mounted) return;
+    if (usage.bytes == 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('目前沒有已下載內容')));
+      return;
+    }
+    final ok = await confirmDialog(
+      context,
+      title: '清除已下載內容？',
+      message: '已下載的章節內容佔 ${usage.human}（${usage.chapters} 章、${usage.books} 本）。\n'
+          '清除後只保留目錄、閱讀進度與書籤，下次打開章節時會重新下載。\n'
+          '確定要清除嗎？',
+      confirmLabel: '清除',
+    );
+    if (ok == true) {
+      final n = await db.clearAllDownloadedChapters();
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('已清除 $n 章下載內容（進度與書籤保留）')));
+      }
     }
   }
 
@@ -221,6 +333,14 @@ class _SettingsPageState extends State<SettingsPage> {
             isThreeLine: true,
             onTap: () => _repairWebComponents(context),
           ),
+          ListTile(
+            leading: const Icon(Icons.storage_outlined),
+            title: const Text('離線容量管理'),
+            subtitle: const Text('查看已下載章節佔用的空間；清除下載內容不影響\n'
+                '目錄、閱讀進度與書籤（下次打開章節時重新下載）。'),
+            isThreeLine: true,
+            onTap: () => _manageOffline(context),
+          ),
           const Divider(),
           const _SectionHeader('進階'),
           ListTile(
@@ -248,6 +368,12 @@ class _SettingsPageState extends State<SettingsPage> {
             title: const Text('版本'),
             subtitle: Text('$appVersionText\n$appBuildNote'),
             isThreeLine: true,
+          ),
+          ListTile(
+            leading: const Icon(Icons.cloud_download_outlined),
+            title: const Text('檢查新版本'),
+            subtitle: const Text('手動檢查 GitHub 是否有更新（不做遙測）'),
+            onTap: () => _checkNewVersion(context),
           ),
         ],
       ),

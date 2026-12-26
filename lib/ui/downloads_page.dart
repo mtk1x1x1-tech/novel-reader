@@ -4,11 +4,13 @@ import 'package:provider/provider.dart';
 import '../l10n/strings.dart';
 import '../models/models.dart';
 import '../services/cf_solver.dart';
+import '../services/db.dart';
 import '../services/download_manager.dart';
 import '../services/http_service.dart';
 import '../services/library_service.dart';
 import '../sources/source_registry.dart';
 import 'book_detail_page.dart';
+import 'widgets.dart';
 
 /// 下載管理：所有書的下載狀態、暫停/續傳/取消/CF 驗證
 class DownloadsPage extends StatelessWidget {
@@ -39,9 +41,68 @@ class DownloadsPage extends StatelessWidget {
     return ListView(
       padding: const EdgeInsets.all(12),
       children: [
+        _OfflineSummary(db: context.read<AppDatabase>()),
         for (final entry in states.entries)
           _DownloadCard(bookId: entry.key, state: entry.value),
       ],
+    );
+  }
+}
+
+/// 離線容量總覽：已下載內容總佔用（清除保留目錄／進度／書籤）
+class _OfflineSummary extends StatelessWidget {
+  final AppDatabase db;
+  const _OfflineSummary({required this.db});
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<OfflineUsage>(
+      future: db.offlineUsage(),
+      builder: (c, snap) {
+        final usage = snap.data;
+        return Card(
+          margin: const EdgeInsets.only(bottom: 8),
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Row(
+              children: [
+                const Icon(Icons.storage_outlined),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    usage == null
+                        ? '正在計算離線容量…'
+                        : '離線容量：${usage.human}（${usage.chapters} 章、${usage.books} 本）',
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                ),
+                if (usage != null && usage.bytes > 0)
+                  TextButton(
+                    onPressed: () async {
+                      final ok = await confirmDialog(
+                        context,
+                        title: '清除所有已下載內容？',
+                        message: '已下載章節共佔 ${usage.human}。\n'
+                            '清除後只保留目錄、閱讀進度與書籤，下次打開章節時重新下載。\n'
+                            '確定要清除嗎？',
+                        confirmLabel: '清除',
+                      );
+                      if (ok == true) {
+                        final n = await db.clearAllDownloadedChapters();
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                  content: Text('已清除 $n 章下載內容（進度與書籤保留）')));
+                        }
+                      }
+                    },
+                    child: const Text('清除全部'),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 }

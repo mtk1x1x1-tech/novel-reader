@@ -81,6 +81,48 @@ class SettingsService extends ChangeNotifier {
   // TTS 語速（0.2 很慢 ～ 1.0 很快，預設 0.45）
   double ttsRate = 0.45;
 
+  // ---- 排版自訂 ----
+  /// 行距倍數（1.2 ～ 2.4，預設 1.7）
+  double lineHeight = 1.7;
+
+  /// 段落間距（dp，0 ～ 24，預設 10）
+  double paraSpacing = 10;
+
+  /// 左右邊距（dp，8 ～ 32，預設 18）
+  double pageMargin = 18;
+
+  /// 閱讀字體：0 = 系統預設、1 = 襯線（宋體）
+  int readerFontIndex = 0;
+
+  static const double lineHeightMin = 1.2;
+  static const double lineHeightMax = 2.4;
+  static const double paraSpacingMin = 0;
+  static const double paraSpacingMax = 24;
+  static const double pageMarginMin = 8;
+  static const double pageMarginMax = 32;
+  static const List<String> readerFontNames = ['預設', '宋體'];
+
+  /// 依 [readerFontIndex] 給 reader 用的字體家族；null = 系統預設
+  String? get readerFontFamily => readerFontIndex == 1 ? 'serif' : null;
+
+  /// 襯線字體的後備清單（Android 的 serif／iOS 的宋體）
+  List<String>? get readerFontFallback => readerFontIndex == 1
+      ? const [
+          'Noto Serif CJK TC',
+          'Noto Serif CJK SC',
+          'Songti TC',
+          'Songti SC',
+          'STSong',
+        ]
+      : null;
+
+  // ---- 音量鍵／藍牙翻頁器翻頁（Android 需在閱讀器內攔截音量鍵） ----
+  bool volumeKeyPageTurn = false;
+
+  // ---- 搜尋歷史（最新在前，最多 [searchHistoryMax] 筆） ----
+  static const int searchHistoryMax = 20;
+  List<String> searchHistory = [];
+
   Future<void> load() async {
     final sp = await SharedPreferences.getInstance();
     fontSize = sp.getDouble('font_size') ?? fontSize;
@@ -106,6 +148,18 @@ class SettingsService extends ChangeNotifier {
     ttsVoiceName = sp.getString('tts_voice_name');
     ttsVoiceLocale = sp.getString('tts_voice_locale');
     ttsRate = sp.getDouble('tts_rate') ?? ttsRate;
+    lineHeight = (sp.getDouble('line_height') ?? lineHeight)
+        .clamp(lineHeightMin, lineHeightMax);
+    paraSpacing = (sp.getDouble('para_spacing') ?? paraSpacing)
+        .clamp(paraSpacingMin, paraSpacingMax);
+    pageMargin = (sp.getDouble('page_margin') ?? pageMargin)
+        .clamp(pageMarginMin, pageMarginMax);
+    readerFontIndex =
+        (sp.getInt('reader_font_index') ?? readerFontIndex)
+            .clamp(0, readerFontNames.length - 1);
+    volumeKeyPageTurn =
+        sp.getBool('volume_key_page_turn') ?? volumeKeyPageTurn;
+    searchHistory = sp.getStringList('search_history') ?? [];
     notifyListeners();
   }
 
@@ -215,5 +269,76 @@ class SettingsService extends ChangeNotifier {
     notifyListeners();
     final sp = await SharedPreferences.getInstance();
     await sp.setDouble('tts_rate', v);
+  }
+
+  // ---- 排版自訂 ----
+
+  Future<void> setLineHeight(double v) async {
+    lineHeight = v.clamp(lineHeightMin, lineHeightMax);
+    notifyListeners();
+    final sp = await SharedPreferences.getInstance();
+    await sp.setDouble('line_height', lineHeight);
+  }
+
+  Future<void> setParaSpacing(double v) async {
+    paraSpacing = v.clamp(paraSpacingMin, paraSpacingMax);
+    notifyListeners();
+    final sp = await SharedPreferences.getInstance();
+    await sp.setDouble('para_spacing', paraSpacing);
+  }
+
+  Future<void> setPageMargin(double v) async {
+    pageMargin = v.clamp(pageMarginMin, pageMarginMax);
+    notifyListeners();
+    final sp = await SharedPreferences.getInstance();
+    await sp.setDouble('page_margin', pageMargin);
+  }
+
+  Future<void> setReaderFontIndex(int v) async {
+    readerFontIndex = v.clamp(0, readerFontNames.length - 1);
+    notifyListeners();
+    final sp = await SharedPreferences.getInstance();
+    await sp.setInt('reader_font_index', readerFontIndex);
+  }
+
+  // ---- 音量鍵翻頁 ----
+
+  Future<void> setVolumeKeyPageTurn(bool v) async {
+    volumeKeyPageTurn = v;
+    notifyListeners();
+    final sp = await SharedPreferences.getInstance();
+    await sp.setBool('volume_key_page_turn', v);
+  }
+
+  // ---- 搜尋歷史 ----
+
+  /// 記一筆搜尋關鍵字（去空白、去重、最新在前、最多 [searchHistoryMax] 筆）
+  Future<void> addSearchHistory(String kw) async {
+    final k = kw.trim();
+    if (k.isEmpty) return;
+    searchHistory.remove(k);
+    searchHistory.insert(0, k);
+    if (searchHistory.length > searchHistoryMax) {
+      searchHistory = searchHistory.sublist(0, searchHistoryMax);
+    }
+    notifyListeners();
+    final sp = await SharedPreferences.getInstance();
+    await sp.setStringList('search_history', searchHistory);
+  }
+
+  Future<void> removeSearchHistory(String kw) async {
+    if (searchHistory.remove(kw)) {
+      notifyListeners();
+      final sp = await SharedPreferences.getInstance();
+      await sp.setStringList('search_history', searchHistory);
+    }
+  }
+
+  Future<void> clearSearchHistory() async {
+    if (searchHistory.isEmpty) return;
+    searchHistory = [];
+    notifyListeners();
+    final sp = await SharedPreferences.getInstance();
+    await sp.remove('search_history');
   }
 }

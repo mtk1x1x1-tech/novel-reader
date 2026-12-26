@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../models/models.dart';
+import '../services/library_service.dart';
 import '../services/settings.dart';
 import '../sources/novel_source.dart';
 import '../sources/source_registry.dart';
@@ -103,6 +104,12 @@ class _SearchPageState extends State<SearchPage> {
 
   NovelSource get _source => context.read<SourceRegistry>().byId(_sourceId);
 
+  /// 已收藏的書（sourceId:bookKey），搜尋結果對上就標「已收藏」
+  Set<String> get _collectedKeys => {
+    for (final b in context.read<LibraryService>().books)
+      '${b.sourceId}:${b.bookKey}'
+  };
+
   void _loadFirstBoard() {
     final boards = _source.boards;
     if (boards.isNotEmpty) {
@@ -137,6 +144,7 @@ class _SearchPageState extends State<SearchPage> {
   Future<void> _doSearch() async {
     final kw = _keywordCtrl.text.trim();
     if (kw.isEmpty) return;
+    await context.read<SettingsService>().addSearchHistory(kw);
     if (_isAll) {
       await _doSearchAll(kw);
       return;
@@ -164,6 +172,7 @@ class _SearchPageState extends State<SearchPage> {
   ///   不中斷其他源，也不跳驗證頁（一次跳五張驗證頁會互相蓋掉）
   /// - 先到先顯示：每源回來就 setState 一次，不等最慢的
   Future<void> _doSearchAll(String kw) async {
+    await context.read<SettingsService>().addSearchHistory(kw);
     final sources = context.read<SourceRegistry>().all;
     setState(() {
       _board = null;
@@ -286,6 +295,22 @@ class _SearchPageState extends State<SearchPage> {
             isDense: true,
           ),
         ),
+        const SizedBox(height: 12),
+        if (settings.searchHistory.isNotEmpty)
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final h in settings.searchHistory)
+                ActionChip(
+                  label: Text(h),
+                  onPressed: () {
+                    _keywordCtrl.text = h;
+                    _doSearch();
+                  },
+                ),
+            ],
+          ),
         const SizedBox(height: 12),
         // 排行榜（全部書源模式沒有「某源的榜」→ 整張收起）
         if (!_isAll)
@@ -422,9 +447,12 @@ class _SearchPageState extends State<SearchPage> {
             ),
           ),
         // ---- 結果區 ----
-        if (_isAll) ..._buildMultiResults(context, sources, settings)
+        if (_isAll) ..._buildMultiResults(context, sources, settings, _collectedKeys)
         else
-          for (final item in _results) _ResultTile(item: item),
+          for (final item in _results)
+            _ResultTile(
+                item: item,
+                collected: _collectedKeys.contains('${item.sourceId}:${item.bookKey}')),
       ],
     );
   }
@@ -432,7 +460,8 @@ class _SearchPageState extends State<SearchPage> {
   /// 全部書源模式的結果：每源一節（標題＝書源名＋命中數；
   /// 失敗的源顯示錯誤標註；全空時給提示）
   List<Widget> _buildMultiResults(
-      BuildContext context, List<NovelSource> sources, SettingsService settings) {
+      BuildContext context, List<NovelSource> sources, SettingsService settings,
+      Set<String> collectedKeys) {
     final out = <Widget>[];
     String nameOf(String id) {
       for (final s in sources) {
@@ -441,17 +470,27 @@ class _SearchPageState extends State<SearchPage> {
       return id;
     }
 
+    // 跨源同書合併：書名＋作者相同就只顯示一筆，附其他書源 chip（點 chip 直接換源開書）
+    final grouped = <String, List<SearchResultItem>>{};
+    final groupOrder = <String>[];
     for (final entry in _multiResults.entries) {
-      out.add(Padding(
-        padding: const EdgeInsets.only(left: 4, bottom: 6, top: 4),
-        child: Text(
-          '${nameOf(entry.key)}　${entry.value.length} 筆',
-          style: Theme.of(context).textTheme.titleSmall,
-        ),
-      ));
       for (final item in entry.value) {
-        out.add(_ResultTile(item: item));
+        final key = '${item.title.trim()}|${(item.author ?? '').trim()}';
+        if (!grouped.containsKey(key)) groupOrder.add(key);
+        grouped[key] = [...(grouped[key] ?? []), item];
       }
+    }
+    for (final key in groupOrder) {
+      final group = grouped[key]!;
+      final first = group.first;
+      out.add(_ResultTile(
+        item: first,
+        collected: group.any((i) => collectedKeys.contains('${i.sourceId}:${i.bookKey}')),
+        alternates: group.length > 1 ? group.sublist(1) : null,
+        sourceNames: {
+          for (final i in group) i.sourceId: nameOf(i.sourceId)
+        },
+      ));
     }
     for (final entry in _multiErrors.entries) {
       out.add(Padding(
@@ -475,7 +514,14 @@ class _SearchPageState extends State<SearchPage> {
 
 class _ResultTile extends StatelessWidget {
   final SearchResultItem item;
-  const _ResultTile({required this.item});
+  final bool collected;
+  final List<SearchResultItem>? alternates;
+  final Map<String, String>? sourceNames;
+  const _ResultTile(
+      {required this.item,
+      this.collected = false,
+      this.alternates,
+      this.sourceNames});
 
   @override
   Widget build(BuildContext context) {
@@ -528,9 +574,47 @@ class _ResultTile extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                     ),
                     const SizedBox(height: 4),
+                    if (collected) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        '★ 已收藏',
+                        style: TextStyle(
+                            fontSize: 12, color: Theme.of(context).colorScheme.primary),
+                      ),
+                    ],
                     if ((item.author ?? '').isNotEmpty)
                       Text(item.author!,
                           style: Theme.of(context).textTheme.bodySmall),
+                    if (alternates != null && alternates!.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (final alt in alternates!)
+                            ActionChip(
+                              label: Text(
+                                  sourceNames?[alt.sourceId] ?? alt.sourceId),
+                              onPressed: () => Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                    builder: (_) => BookDetailPage(
+                                      sourceId: alt.sourceId,
+                                      bookKey: alt.bookKey,
+                                      bookHint: Book(
+                                        sourceId: alt.sourceId,
+                                        bookKey: alt.bookKey,
+                                        title: alt.title,
+                                        author: alt.author,
+                                        coverUrl: alt.coverUrl,
+                                        status: alt.status,
+                                        intro: alt.intro,
+                                      ),
+                                    ),
+                                  )),
+                            ),
+                        ],
+                      ),
+                    ],
                     if (item.latestChapter != null) ...[
                       const SizedBox(height: 2),
                       Text(

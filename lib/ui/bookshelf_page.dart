@@ -30,6 +30,7 @@ Future<void> maybeSweepUpdates(BuildContext context, {bool force = false}) async
     return;
   }
   _sweeping = true;
+  final failed = <String>[];
   try {
     final registry = context.read<SourceRegistry>();
     final downloads = context.read<DownloadManager>();
@@ -55,6 +56,7 @@ Future<void> maybeSweepUpdates(BuildContext context, {bool force = false}) async
         }
       } catch (_) {
         // 個別書籍失敗（網路/Cloudflare/站點問題）不中斷整體掃描
+        failed.add(b.title);
       }
       // 每本書之間留間隔：一次掃多本會被 CF 當成爬蟲
       await Future<void>.delayed(const Duration(seconds: 2));
@@ -62,6 +64,13 @@ Future<void> maybeSweepUpdates(BuildContext context, {bool force = false}) async
   } finally {
     _sweeping = false;
     _lastSweep = DateTime.now();
+  }
+  if (failed.isNotEmpty && context.mounted) {
+    final shown = failed.length > 3
+        ? '${failed.length} 本無法更新（網路或站點問題），打開書架重試'
+        : '${failed.length} 本無法更新：${failed.join('、')}（網路或站點問題）';
+    ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(shown), duration: const Duration(seconds: 4)));
   }
 }
 

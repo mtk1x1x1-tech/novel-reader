@@ -2,12 +2,15 @@ package com.novellab.novel_reader
 
 import android.content.Context
 import android.os.PowerManager
+import android.view.KeyEvent
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
     private var wakeLock: PowerManager.WakeLock? = null
+    private var keysEnabled = false
+    private var keysChannel: MethodChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -46,6 +49,40 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        // 音量鍵／藍牙翻頁器翻頁：閱讀器開啟此功能時才攔截
+        val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "novel_reader/keys")
+        keysChannel = channel
+        channel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "setEnabled" -> {
+                    keysEnabled = call.arguments as? Boolean ?: false
+                    result.success(keysEnabled)
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (keysEnabled) {
+            val dir = when (event.keyCode) {
+                KeyEvent.KEYCODE_VOLUME_UP,
+                KeyEvent.KEYCODE_MEDIA_PREVIOUS,
+                KeyEvent.KEYCODE_PAGE_UP -> "prev"
+                KeyEvent.KEYCODE_VOLUME_DOWN,
+                KeyEvent.KEYCODE_MEDIA_NEXT,
+                KeyEvent.KEYCODE_PAGE_DOWN -> "next"
+                else -> null
+            }
+            if (dir != null) {
+                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    keysChannel?.invokeMethod("key", dir)
+                }
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onDestroy() {
