@@ -4,6 +4,7 @@ import 'package:html/parser.dart' as html_parser;
 import '../models/models.dart';
 import '../services/http_service.dart';
 import 'custom_parse.dart';
+import 'hant.dart';
 import 'novel_source.dart';
 import 'source_utils.dart';
 
@@ -25,6 +26,10 @@ class ShubaSource implements NovelSource {
 
   final HttpService _http;
   ShubaSource(this._http);
+
+  /// 站台內容是簡體 → 全部輸出轉成繁體台灣用語（離線 OpenCC 字典）
+  String _t(String s) => Hant.toTraditional(s);
+  String? _tn(String? s) => s == null ? null : Hant.toTraditional(s);
 
   @override
   String get id => 'shuba';
@@ -88,9 +93,9 @@ class ShubaSource implements NovelSource {
       out.add(SearchResultItem(
         sourceId: id,
         bookKey: key,
-        title: title,
-        author: labels.isNotEmpty ? labels.first.text.trim() : null,
-        status: labels.length > 1 ? labels[1].text.trim() : null,
+        title: _t(title),
+        author: labels.isNotEmpty ? _t(labels.first.text.trim()) : null,
+        status: labels.length > 1 ? _t(labels[1].text.trim()) : null,
         coverUrl: row?.querySelector('img')?.attributes['src'],
       ));
     }
@@ -129,11 +134,11 @@ class ShubaSource implements NovelSource {
       out.add(SearchResultItem(
         sourceId: id,
         bookKey: key,
-        title: a.text.trim(),
-        author: labels.isNotEmpty ? labels.first.text.trim() : null,
-        status: labels.length > 1 ? labels[1].text.trim() : null,
+        title: _t(a.text.trim()),
+        author: labels.isNotEmpty ? _t(labels.first.text.trim()) : null,
+        status: labels.length > 1 ? _t(labels[1].text.trim()) : null,
         coverUrl: li.querySelector('img')?.attributes['src'],
-        intro: li.querySelector('ol')?.text.trim(),
+        intro: _tn(li.querySelector('ol')?.text.trim()),
       ));
     }
     return out;
@@ -157,11 +162,11 @@ class ShubaSource implements NovelSource {
     return Book(
       sourceId: id,
       bookKey: bookKey,
-      title: title,
-      author: _nullable(_meta(doc, 'og:novel:author')),
-      category: _nullable(_meta(doc, 'og:novel:category')),
-      status: _nullable(_meta(doc, 'og:novel:status')),
-      intro: _nullable(_meta(doc, 'og:description')),
+      title: _t(title),
+      author: _tn(_nullable(_meta(doc, 'og:novel:author'))),
+      category: _tn(_nullable(_meta(doc, 'og:novel:category'))),
+      status: _tn(_nullable(_meta(doc, 'og:novel:status'))),
+      intro: _tn(_nullable(_meta(doc, 'og:description'))),
       coverUrl: _nullable(_meta(doc, 'og:image')),
     );
   }
@@ -189,7 +194,7 @@ class ShubaSource implements NovelSource {
       final title = a.text.trim();
       if (title.isEmpty || title.length > 60) continue;
       if (!seen.add(ck)) continue;
-      links.add(ChapterLink('$base/txt/$bookKey/$ck', title));
+      links.add(ChapterLink('$base/txt/$bookKey/$ck', _t(title)));
     }
 
     // 目錄頁是第 1 章 → 最新章；若來源相反會自動翻正
@@ -219,9 +224,9 @@ class ShubaSource implements NovelSource {
     final el = doc.querySelector('div.txtnav') ?? doc.body;
 
     // 剔除標題、日期作者、廣告與腳本區塊，只留內文
-    return finishChapter(
+    final content = finishChapter(
       el,
-      title: title,
+      title: _t(title),
       missingMessage: '69書吧：抓不到這一章的內容',
       emptyMessage: '69書吧：這一章抓不到內文（網站版面可能改變）',
       stripSelectors: const [
@@ -233,6 +238,11 @@ class ShubaSource implements NovelSource {
         'script',
         'style',
       ],
+    );
+    // 簡體 → 繁體（台灣用語）；標題已在上面轉過
+    return ChapterContent(
+      title: content.title,
+      paragraphs: [for (final p in content.paragraphs) _t(p)],
     );
   }
 }

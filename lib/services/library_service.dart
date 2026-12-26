@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../models/models.dart';
+import '../sources/hant.dart';
 import 'db.dart';
 import 'settings.dart';
 
@@ -186,7 +187,21 @@ class LibraryService extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<List<ChapterRef>> chaptersOf(Book book) => _db.getChapters(book.id!);
+  Future<List<ChapterRef>> chaptersOf(Book book) async {
+    final list = await _db.getChapters(book.id!);
+    if (book.sourceId != 'shuba') return list;
+    // 舊版書架上的目錄標題可能是簡體 → 讀取時補轉（新目錄已在書源層轉過）
+    return [
+      for (final c in list)
+        ChapterRef(
+          key: c.key,
+          url: c.url,
+          title: Hant.maybeToTraditional(c.title),
+          index: c.index,
+          downloaded: c.downloaded,
+        ),
+    ];
+  }
 
   Future<int> downloadedCount(Book book) => _db.downloadedCount(book.id!);
 

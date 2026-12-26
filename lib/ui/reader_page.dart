@@ -10,6 +10,7 @@ import '../services/db.dart';
 import '../services/library_service.dart';
 import '../services/settings.dart';
 import '../services/tts_controller.dart';
+import '../sources/hant.dart';
 import '../sources/source_registry.dart';
 import 'chapter_drawer.dart';
 import 'guards.dart';
@@ -286,6 +287,10 @@ class _ReaderPageState extends State<ReaderPage> {
     if (bookId == null) return false;
     try {
       var paragraphs = await _db.getChapterContent(bookId, ch.key);
+      if (paragraphs != null && widget.book.sourceId == 'shuba') {
+        // 舊版快取的 69書吧內文可能是簡體 → 顯示前補轉繁（新抓的已在書源層轉過）
+        paragraphs = [for (final p in paragraphs) Hant.maybeToTraditional(p)];
+      }
       if (paragraphs == null) {
         if (!mounted) return false;
         final source = _registry.byId(widget.book.sourceId);
