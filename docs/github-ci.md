@@ -98,8 +98,9 @@ git push -u origin main
 - 交付新版的固定流程：
   1. 改 code → `flutter analyze` ＋ `flutter test` 全過
   2. bump 版本：`pubspec.yaml`（`X.Y.Z+N`）與 `lib/app_info.dart`（`appVersion`、`appBuildNote`）兩處同步
-  3. commit → push main
-  4. 等 Actions 跑完 → **確認 Releases 有新 tag 且 APK／IPA 都在**；沒有就是 CI 失敗，去看 Actions log
+  3. 更新 `docs/CHANGELOG.md`（**任何更動都應該寫文件**；未 bump 的變更記「未發布」區塊）
+  4. commit → push main
+  5. 等 Actions 跑完 → **確認 Releases 有新 tag 且 APK／IPA 都在**；沒有就是 CI 失敗，去看 Actions log
 - 沒 bump 版本的 push（修 bug、改文件）：tag 相同，release job 只會用 `--clobber` 覆蓋同版檔案，不會多一個 Release。
 
 ---

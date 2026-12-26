@@ -89,6 +89,7 @@ lib/
 - [ ] `flutter analyze` → 0 issues
 - [ ] `flutter test` → 全部通過
 - [ ] 新增字串已加入 `lib/l10n/strings.dart`
+- [ ] **任何更動都已寫入 `docs/CHANGELOG.md`**（功能／修復／重構／CI／文件都要補一條）
 
 ---
 
