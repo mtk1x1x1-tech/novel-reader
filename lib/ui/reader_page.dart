@@ -96,11 +96,11 @@ class _ReaderPageState extends State<ReaderPage> {
     _ttsCtl = TtsController(
       settings: _settings,
       paraKeys: _paraKeys,
-      onChapterDone: () {
-        if (mounted) {
-          ScaffoldMessenger.of(context)
-              .showSnackBar(const SnackBar(content: Text('本章朗讀完畢')));
-        }
+      onChapterDone: _autoContinueAfterChapter,
+      onSleepStop: () {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('睡眠計時結束，已停止朗讀')));
       },
     );
     _ttsCtl.addListener(() {
@@ -221,10 +221,29 @@ class _ReaderPageState extends State<ReaderPage> {
     }
   }
 
-  Future<void> _loadChapter(int idx) async {
-    if (idx < 0 || idx >= widget.chapters.length) return;
+  /// TTS 唸完整章時呼叫：自動載入下一章，成功回 true（controller 會從第 0 段續唸）
+  Future<bool> _autoContinueAfterChapter() async {
+    if (!mounted) return false;
+    final next = _idx + 1;
+    if (next >= widget.chapters.length) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('已朗讀完整本書')));
+      return false;
+    }
+    final ok = await _loadChapter(next, autoContinueTts: true);
+    if (!ok && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('下一章載入失敗，已停止朗讀')));
+    }
+    return ok;
+  }
+
+  /// 載入第 idx 章；回傳是否成功。
+  /// [autoContinueTts] 為 true 時不停止 TTS（跨章續聽用）。
+  Future<bool> _loadChapter(int idx, {bool autoContinueTts = false}) async {
+    if (idx < 0 || idx >= widget.chapters.length) return false;
     _stopAutoScroll();
-    _ttsCtl.stop();
+    if (!autoContinueTts) _ttsCtl.stop();
     _chapBookmarks.clear();
     setState(() {
       _loading = true;
@@ -234,11 +253,11 @@ class _ReaderPageState extends State<ReaderPage> {
     });
     final ch = widget.chapters[idx];
     final bookId = widget.book.id;
-    if (bookId == null) return;
+    if (bookId == null) return false;
     try {
       var paragraphs = await _db.getChapterContent(bookId, ch.key);
       if (paragraphs == null) {
-        if (!mounted) return;
+        if (!mounted) return false;
         final source = _registry.byId(widget.book.sourceId);
         final fresh = await guarded(
             context, () => source.chapterContent(widget.book.bookKey, ch.key));
@@ -247,14 +266,14 @@ class _ReaderPageState extends State<ReaderPage> {
         ch.downloaded = true;
       }
       final paras = paragraphs;
-      if (!mounted) return;
+      if (!mounted) return false;
       _paraKeys.clear();
       for (var i = 0; i < paras.length; i++) {
         _paraKeys.add(GlobalKey());
       }
       _ttsCtl.paragraphs = paras;
       await _loadChapterBookmarks(bookId, idx);
-      if (!mounted) return;
+      if (!mounted) return false;
       setState(() => _content = ChapterContent(title: ch.title, paragraphs: paras));
 
       // 開啟時定位：
@@ -292,9 +311,11 @@ class _ReaderPageState extends State<ReaderPage> {
         para: restorePara ?? -1,
         paraFrac: restoreFrac,
       );
+      return true;
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted) return false;
       setState(() => _error = errMsg(e));
+      return false;
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -491,6 +512,26 @@ class _ReaderPageState extends State<ReaderPage> {
                 ),
               ),
               const Divider(height: 16),
+              ValueListenableBuilder<Duration?>(
+                valueListenable: _ttsCtl.sleepRemaining,
+                builder: (c, left, _) {
+                  final active = left != null || _ttsCtl.sleepAtChapterEnd;
+                  final sub = left != null
+                      ? '${TtsController.formatSleepRemaining(left)} 後停止'
+                      : (_ttsCtl.sleepAtChapterEnd ? '唸完本章停止' : '關閉');
+                  return ListTile(
+                    dense: true,
+                    leading: Icon(
+                      Icons.bedtime_outlined,
+                      color: active ? Theme.of(c).colorScheme.primary : null,
+                    ),
+                    title: const Text('睡眠計時'),
+                    subtitle: Text(sub),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => Navigator.pop(c, 'sleep'),
+                  );
+                },
+              ),
               ListTile(
                 dense: true,
                 leading: const Icon(Icons.vertical_align_top),
@@ -514,11 +555,80 @@ class _ReaderPageState extends State<ReaderPage> {
     if (!mounted) return;
     if (action == 'voice') {
       await _showVoicePicker();
+    } else if (action == 'sleep') {
+      await _showSleepTimerPicker();
     } else if (action == 'head') {
       await _ttsCtl.speakFrom(0);
     } else if (action == 'here') {
       await _ttsCtl.speakFrom(_ttsCtl.currentParagraphIndex());
     }
+  }
+
+  /// 睡眠計時選項：關閉／唸完本章停止／15、30、60 分鐘
+  Future<void> _showSleepTimerPicker() async {
+    const options = <(String, String)>[
+      ('off', '關閉'),
+      ('end', '唸完本章停止'),
+      ('15', '15 分鐘'),
+      ('30', '30 分鐘'),
+      ('60', '60 分鐘'),
+    ];
+    final act = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (c) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 0, 16, 4),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text('睡眠計時',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+              ),
+            ),
+            for (final (key, label) in options)
+              ListTile(
+                dense: true,
+                leading: Icon(
+                  key == 'off'
+                      ? Icons.timer_off_outlined
+                      : (key == 'end'
+                          ? Icons.menu_book_outlined
+                          : Icons.timer_outlined),
+                  size: 20,
+                ),
+                title: Text(label),
+                onTap: () => Navigator.pop(c, key),
+              ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || act == null) return;
+    switch (act) {
+      case 'off':
+        _ttsCtl.cancelSleepTimer();
+      case 'end':
+        _ttsCtl.setSleepTimer(endOfChapter: true);
+      case '15':
+        _ttsCtl.setSleepTimer(remaining: const Duration(minutes: 15));
+      case '30':
+        _ttsCtl.setSleepTimer(remaining: const Duration(minutes: 30));
+      case '60':
+        _ttsCtl.setSleepTimer(remaining: const Duration(minutes: 60));
+    }
+    final msg = switch (act) {
+      'off' => '已關閉睡眠計時',
+      'end' => '睡眠計時：唸完本章停止',
+      '15' => '睡眠計時：15 分鐘後停止',
+      '30' => '睡眠計時：30 分鐘後停止',
+      _ => '睡眠計時：60 分鐘後停止',
+    };
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(msg)));
   }
 
   /// 長按段落 → 指定朗讀起點，或把這一段加入／移出書籤
@@ -936,17 +1046,33 @@ class _ReaderPageState extends State<ReaderPage> {
                     child: InkWell(
                       borderRadius: BorderRadius.circular(24),
                       onTap: _ttsCtl.stop,
-                      child: const Padding(
-                        padding:
-                            EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 16, vertical: 10),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Icon(Icons.stop, color: Colors.white, size: 18),
-                            SizedBox(width: 6),
-                            Text('停止朗讀',
+                            const Icon(Icons.stop,
+                                color: Colors.white, size: 18),
+                            const SizedBox(width: 6),
+                            const Text('停止朗讀',
                                 style: TextStyle(
                                     color: Colors.white, fontSize: 13)),
+                            ValueListenableBuilder<Duration?>(
+                              valueListenable: _ttsCtl.sleepRemaining,
+                              builder: (_, left, _) {
+                                if (left == null && !_ttsCtl.sleepAtChapterEnd) {
+                                  return const SizedBox.shrink();
+                                }
+                                final txt = left != null
+                                    ? TtsController.formatSleepRemaining(left)
+                                    : '唸完本章停';
+                                return Text('・$txt',
+                                    style: const TextStyle(
+                                        color: Colors.white70,
+                                        fontSize: 12));
+                              },
+                            ),
                           ],
                         ),
                       ),

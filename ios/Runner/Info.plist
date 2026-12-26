@@ -27,6 +27,11 @@
 	<!-- 只用標準加密（HTTPS + 我們自己的 AES-GCM），上傳 App Store 不需另外申報 -->
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
+	<!-- TTS 背景／鎖屏續播（AVAudioSession playback） -->
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+	</array>
 	<!-- 內建瀏覽器要能載入 http 的書源頁面（Dart 的 HTTP 不受 ATS 限制，WebView 才需要） -->
 	<key>NSAppTransportSecurity</key>
 	<dict>

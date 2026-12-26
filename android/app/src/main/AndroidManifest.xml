@@ -2,6 +2,8 @@
     <uses-permission android:name="android.permission.INTERNET"/>
     <!-- Android 13+ 通知權限（背景更新通知） -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <!-- TTS 背景續播：螢幕關閉時保留 CPU（PARTIAL_WAKE_LOCK） -->
+    <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <application
         android:label="追小說"
         android:name="${applicationName}"

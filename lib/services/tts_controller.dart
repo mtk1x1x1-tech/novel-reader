@@ -1,15 +1,19 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 
 import 'settings.dart';
+import 'tts_keepalive.dart';
 
 /// 閱讀器的 TTS 朗讀控制器（從 reader_page 抽離：
-/// 引擎初始化、逐段朗讀、停滯看門狗、語音清單與試聽）。
+/// 引擎初始化、逐段朗讀、停滯看門狗、語音清單與試聽、
+/// 整章唸完自動接下一章、睡眠計時、背景續播）。
 ///
 /// 與 reader 的分工：
-/// - 這裡：引擎、播放狀態（[speaking]/[paraIdx]）、段落推進、看門狗、語音載入。
+/// - 這裡：引擎、播放狀態（[speaking]/[paraIdx]）、段落推進、看門狗、語音載入、
+///   章節結束的續聽決策、睡眠計時。
 /// - reader：底欄／設定／選聲／長按起點等 UI，呼叫這裡的方法；
 ///   以 notifyListeners 通知重建（reader addListener→setState），
 ///   段落高亮與 [_paraKeys] 共用同一個 list（reader 每章重建內容）。
@@ -18,13 +22,19 @@ class TtsController extends ChangeNotifier {
     required this._settings,
     required this._paraKeys,
     required this._onChapterDone,
+    required this._onSleepStop,
   });
 
   final SettingsService _settings;
   final List<GlobalKey> _paraKeys;
 
-  /// 整章朗讀完畢時呼叫（reader 顯示 SnackBar）
-  final void Function() _onChapterDone;
+  /// 整章朗讀完畢時呼叫；回傳 true = reader 已載入下一章
+  /// （[paragraphs] 已換成新章內容），controller 會自動從下一章第 0 段續唸。
+  /// 回傳 false = 沒有下一章或載入失敗 → 停止。
+  final Future<bool> Function() _onChapterDone;
+
+  /// 睡眠計時到時（已自動停止朗讀）通知 reader 顯示提示
+  final void Function() _onSleepStop;
 
   /// 目前章的段落（reader 換章時寫入；空＝沒有可讀內容）
   List<String> paragraphs = const [];
@@ -47,6 +57,75 @@ class TtsController extends ChangeNotifier {
   bool _progressSeen = false;
   DateTime _lastSignal = DateTime.now();
 
+  // ---- 睡眠計時 ----
+  /// 倒數剩餘時間（未設定＝null）；UI 用 ValueListenableBuilder 顯示，不用每秒重建整個畫面
+  final ValueNotifier<Duration?> sleepRemaining =
+      ValueNotifier<Duration?>(null);
+
+  /// 唸完目前章節就停（不自動接下一章）
+  bool sleepAtChapterEnd = false;
+
+  Timer? _sleepTick;
+
+  /// 設定睡眠計時：[remaining] 倒數到 0 停止；[endOfChapter] 唸完本章停止。
+  /// 兩者皆無＝關閉。
+  void setSleepTimer({Duration? remaining, bool endOfChapter = false}) {
+    _sleepTick?.cancel();
+    _sleepTick = null;
+    sleepAtChapterEnd = endOfChapter;
+    if (endOfChapter || remaining == null || remaining <= Duration.zero) {
+      sleepRemaining.value = null;
+      return;
+    }
+    var left = remaining;
+    sleepRemaining.value = left;
+    _sleepTick = Timer.periodic(const Duration(seconds: 1), (t) {
+      left -= const Duration(seconds: 1);
+      if (left <= Duration.zero) {
+        t.cancel();
+        _sleepTick = null;
+        sleepRemaining.value = null;
+        final wasSpeaking = speaking;
+        if (wasSpeaking) stop();
+        if (wasSpeaking && !_disposed) _onSleepStop();
+      } else {
+        sleepRemaining.value = left;
+      }
+    });
+  }
+
+  /// 取消睡眠計時（倒數與唸完本章都清掉）
+  void cancelSleepTimer() {
+    _sleepTick?.cancel();
+    _sleepTick = null;
+    sleepAtChapterEnd = false;
+    sleepRemaining.value = null;
+  }
+
+  /// 倒數時間顯示（mm:ss；超過一小時 h:mm:ss）
+  static String formatSleepRemaining(Duration d) {
+    final total = d.inSeconds < 0 ? 0 : d.inSeconds;
+    final h = total ~/ 3600;
+    final m = (total % 3600) ~/ 60;
+    final s = total % 60;
+    String two(int n) => n.toString().padLeft(2, '0');
+    return h > 0 ? '$h:${two(m)}:${two(s)}' : '${two(m)}:${two(s)}';
+  }
+
+  bool get _isIOS => !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
+  bool get _isAndroid =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+  bool _iosSessionActive = false;
+
+  Future<void> _setIosSession(bool active) async {
+    if (!_isIOS) return;
+    try {
+      await _tts?.setSharedInstance(active);
+      _iosSessionActive = active;
+    } catch (_) {}
+  }
+
   /// 系統可用語音（[loadVoices] 第一次呼叫時建立）
   List<Map<String, String>> voices = [];
   bool loadingVoices = false;
@@ -55,6 +134,21 @@ class TtsController extends ChangeNotifier {
     final tts = _tts ??= FlutterTts();
     if (!_initialized) {
       _initialized = true;
+      // 平台音訊設定（只做一次；失敗不影響朗讀）
+      try {
+        if (_isAndroid) {
+          // 導航語音屬性：螢幕關閉／背景時仍走語音播放，與音樂並存時自動壓低音樂
+          await tts.setAudioAttributesForNavigation();
+        } else if (_isIOS) {
+          // 背景／鎖屏續播：playback 類別＋語音模式；由這裡控制 session 開關
+          await tts.autoStopSharedSession(false);
+          await tts.setIosAudioCategory(
+            IosTextToSpeechAudioCategory.playback,
+            const [IosTextToSpeechAudioCategoryOptions.duckOthers],
+            IosTextToSpeechAudioMode.spokenAudio,
+          );
+        }
+      } catch (_) {}
       try {
         if (await tts.isLanguageAvailable('zh-TW')) {
           await tts.setLanguage('zh-TW');
@@ -109,37 +203,32 @@ class TtsController extends ChangeNotifier {
     }
     if (paragraphs.isEmpty) return;
     final tts = await ensureTts();
-    if (_disposed) return;
+    if (_disposed || paragraphs.isEmpty) return;
     final start =
         _startOverride ?? (paraIdx >= 0 ? paraIdx : currentParagraphIndex());
     _startOverride = null;
+    _begin(tts, start);
+  }
 
+  /// 開始（或續接）朗讀：[start] 是本章段落索引
+  void _begin(FlutterTts tts, int start) {
     final gen = ++_gen;
     speaking = true;
     _progressSeen = false;
     _lastSignal = DateTime.now();
     notifyListeners();
+    TtsKeepalive.acquire();
+    if (_isIOS) unawaited(_setIosSession(true));
 
-    final content = paragraphs;
-
-    // 唸完一段就自動接下段（不依賴 await 回來）
+    // 唸完一段就自動接下段（不依賴 await 回來；paragraphs/paraIdx 用即時值，
+    // 讓跨章續聽時不需重建 handler）
     tts.setCompletionHandler(() {
       if (_disposed || gen != _gen || !speaking) return;
-      final next = paraIdx + 1;
-      if (next < content.length) {
-        _speakPara(next, gen);
-      } else {
-        _finish();
-      }
+      _advance(gen);
     });
     tts.setErrorHandler((_) {
       if (_disposed || gen != _gen || !speaking) return;
-      final next = paraIdx + 1;
-      if (next < content.length) {
-        _speakPara(next, gen); // 單段失敗就跳過，不中斷整章
-      } else {
-        _finish();
-      }
+      _advance(gen); // 單段失敗就跳過，不中斷整章
     });
     tts.setCancelHandler(() {});
 
@@ -150,15 +239,21 @@ class TtsController extends ChangeNotifier {
       if (!_progressSeen) return;
       if (DateTime.now().difference(_lastSignal).inSeconds < 6) return;
       _lastSignal = DateTime.now();
-      final next = paraIdx + 1;
-      if (next < content.length) {
-        _speakPara(next, gen);
-      } else {
-        _finish();
-      }
+      _advance(gen);
     });
 
     _speakPara(start, gen);
+  }
+
+  /// 唸完（或跳過）一段：還有下段就繼續，沒有就結束本章
+  void _advance(int gen) {
+    if (_disposed || gen != _gen || !speaking) return;
+    final next = paraIdx + 1;
+    if (next < paragraphs.length) {
+      _speakPara(next, gen);
+    } else {
+      _finish();
+    }
   }
 
   /// 唸第 i 段（gen 不符代表已被新一輪取代）
@@ -175,15 +270,39 @@ class TtsController extends ChangeNotifier {
             alignment: 0.3, duration: const Duration(milliseconds: 200));
       }
     });
-    _tts?.speak(paragraphs[i]);
+    // focus: true → Android 朗讀時請求 audio focus（壓低背景音樂、螢幕關閉仍播出）
+    _tts?.speak(paragraphs[i], focus: true);
   }
 
-  void _finish() {
+  Future<void> _finish() async {
     _watchdog?.cancel();
     speaking = false;
     paraIdx = -1;
+    TtsKeepalive.release();
+    if (_isIOS && _iosSessionActive) unawaited(_setIosSession(false));
     notifyListeners();
-    if (!_disposed) _onChapterDone();
+    if (_disposed) return;
+
+    // 睡眠計時：唸完本章停 → 不續聽
+    if (sleepAtChapterEnd) {
+      cancelSleepTimer();
+      _onSleepStop();
+      return;
+    }
+
+    // 整章唸完 → 請 reader 載入下一章；成功就從下一章第 0 段續聽
+    final gen = _gen;
+    bool cont = false;
+    try {
+      cont = await _onChapterDone();
+    } catch (_) {
+      cont = false;
+    }
+    if (_disposed || gen != _gen) return; // 期間被停止／重開／離開
+    if (!cont || paragraphs.isEmpty) return;
+    final tts = await ensureTts();
+    if (_disposed || gen != _gen) return;
+    _begin(tts, 0);
   }
 
   void stop() {
@@ -191,6 +310,8 @@ class TtsController extends ChangeNotifier {
     _watchdog?.cancel();
     speaking = false;
     _tts?.stop();
+    TtsKeepalive.release();
+    if (_isIOS && _iosSessionActive) unawaited(_setIosSession(false));
     paraIdx = -1;
     notifyListeners();
   }
@@ -299,6 +420,7 @@ class TtsController extends ChangeNotifier {
     final tts = await ensureTts();
     if (speaking) stop();
     try {
+      if (_isIOS) await _setIosSession(true);
       await tts.setVoice(v);
       await Future<void>.delayed(const Duration(milliseconds: 150));
       await tts.speak('你好，我是${v['label'] ?? ''}。');
@@ -327,6 +449,7 @@ class TtsController extends ChangeNotifier {
     if (speaking) stop();
     await Future<void>.delayed(const Duration(milliseconds: 250));
     try {
+      if (_isIOS) await _setIosSession(true);
       await tts.speak('你好，這是目前的朗讀聲音。');
     } catch (_) {}
   }
@@ -351,7 +474,12 @@ class TtsController extends ChangeNotifier {
     _disposed = true;
     _gen++;
     _watchdog?.cancel();
+    _sleepTick?.cancel();
+    _sleepTick = null;
     _tts?.stop();
+    TtsKeepalive.release();
+    if (_isIOS && _iosSessionActive) unawaited(_setIosSession(false));
+    sleepRemaining.dispose();
     super.dispose();
   }
 }
